@@ -66,6 +66,24 @@ kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.pas
 
 Open https://argocd.tilheini.ch and log in as `admin`. After changing the password, delete `argocd-initial-admin-secret`.
 
+## GitHub login (Dex)
+
+Argo CD logs in through the standalone Dex in [homeserver-dex](https://github.com/Tilusch/homeserver-dex) at `https://dex.tilheini.ch`. `til.heini@hotmail.com`, the primary email of the GitHub account, is mapped to `role:admin` in `argocd/values.yaml`. Any other GitHub user can sign in but gets no permissions.
+
+Argo CD needs the client secret it shares with Dex. Use the same value as `ARGOCD_CLIENT_SECRET` in `dex-secrets`, TODO, move to external secrets :
+
+```bash
+kubectl -n argocd create secret generic argocd-oidc \
+  --from-literal=clientSecret="$(kubectl -n dex get secret dex-secrets -o jsonpath='{.data.ARGOCD_CLIENT_SECRET}' | base64 -d)"
+```
+```bash
+kubectl -n argocd label secret argocd-oidc app.kubernetes.io/part-of=argocd
+```
+
+Argo CD only reads Secrets that carry the `part-of=argocd` label.
+
+To give more people access, add lines to `configs.rbac.policy.csv`, for example `g, someone@example.com, role:readonly`.
+
 ## Check
 
 ```bash

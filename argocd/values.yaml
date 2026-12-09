@@ -8,11 +8,7 @@ argo-cd:
       # Traefik terminates TLS, so argocd-server serves plain HTTP behind it.
       server.insecure: true
     cm:
-      # Default since Argo CD 3.0; explicit so Helm-installed resources are adopted cleanly.
       application.resourceTrackingMethod: annotation
-      # GitHub login through the standalone Dex (homeserver-dex).
-      # The client secret lives in the `argocd-oidc` Secret (created by hand, never in Git);
-      # `$secret:key` reads it from there.
       oidc.config: |
         name: GitHub
         issuer: https://dex.tilheini.ch
@@ -20,10 +16,9 @@ argo-cd:
         clientSecret: $argocd-oidc:clientSecret
         requestedScopes: ["openid", "profile", "email"]
     rbac:
-      # Match SSO users on their email claim; everyone else gets no permissions.
       scopes: '[email]'
       policy.csv: |
-        g, til.heini@hotmail.com, role:admin
+        g, trash4til@gmail.com, role:admin
 
   # --- Single node: no HA ---
   redis-ha:

@@ -1,5 +1,4 @@
 # Argo CD manages its own Helm release from the wrapper chart in argocd/.
-# No resources-finalizer on purpose: deleting this Application must never delete Argo CD itself.
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:

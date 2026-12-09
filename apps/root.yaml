@@ -1,5 +1,4 @@
-# App of apps: renders every manifest in apps/, including this file,
-# so the root Application also manages itself.
+# Apps of apps
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:

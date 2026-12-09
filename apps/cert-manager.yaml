@@ -1,5 +1,4 @@
 # cert-manager wrapper chart (upstream chart + ClusterIssuers) from the homeserver-cert-manager repo.
-# No resources-finalizer on purpose: deleting this Application must not delete the CRDs (and with them every certificate).
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:

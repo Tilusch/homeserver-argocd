@@ -1,13 +1,10 @@
 name: helm-template
-
 on:
   pull_request:
   push:
     branches: [main]
-
 permissions:
   contents: read
-
 jobs:
   template:
     runs-on: ubuntu-latest

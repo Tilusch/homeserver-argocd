@@ -7,6 +7,7 @@ apps/
   root.yaml          # app of apps: syncs everything in apps/, including itself
   argocd.yaml        # Argo CD's own Helm release (values: argocd/values.yaml)
   cert-manager.yaml  # cert-manager chart + ClusterIssuers from homeserver-cert-manager
+  monitoring.yaml    # Prometheus + Grafana (Dex login) from homeserver-monitoring
 argocd/              # wrapper chart around the upstream argo-cd chart
   Chart.yaml         # pins argo-cd chart version (dependency)
   values.yaml        # values under `argo-cd:` (non-HA, Traefik ingress, Let's Encrypt cert)

@@ -1,0 +1,9 @@
+apiVersion: v2
+name: argocd
+description: Wrapper chart for Argo CD on the k3s homeserver
+type: application
+version: 0.1.0
+dependencies:
+  - name: argo-cd
+    version: 10.20.6          # Argo CD v3.6.4
+    repository: https://argoproj.github.io/argo-helm

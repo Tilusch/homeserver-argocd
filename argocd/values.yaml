@@ -1,0 +1,39 @@
+# Everything under `argo-cd:` is passed to the upstream argo-cd chart.
+argo-cd:
+  global:
+    domain: argocd.tilheini.ch
+
+  configs:
+    params:
+      # Traefik terminates TLS, so argocd-server serves plain HTTP behind it.
+      server.insecure: true
+    cm:
+      # Default since Argo CD 3.0; explicit so Helm-installed resources are adopted cleanly.
+      application.resourceTrackingMethod: annotation
+
+  # --- Single node: no HA ---
+  redis-ha:
+    enabled: false
+  controller:
+    replicas: 1
+  server:
+    replicas: 1
+    autoscaling:
+      enabled: false
+    ingress:
+      enabled: true
+      ingressClassName: traefik
+      annotations:
+        # cert-manager sees this and creates the Certificate -> secret argocd-server-tls
+        cert-manager.io/cluster-issuer: letsencrypt-prod
+      tls: true
+  repoServer:
+    replicas: 1
+    autoscaling:
+      enabled: false
+  applicationSet:
+    replicas: 1
+
+  # SSO isn't used (local admin login only), so skip Dex.
+  dex:
+    enabled: false

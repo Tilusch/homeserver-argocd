@@ -1,0 +1,32 @@
+# cert-manager wrapper chart (upstream chart + ClusterIssuers) from the homeserver-cert-manager repo.
+# No resources-finalizer on purpose: deleting this Application must not delete the CRDs (and with them every certificate).
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: cert-manager
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/Tilusch/homeserver-cert-manager.git
+    targetRevision: main
+    path: .
+    helm:
+      releaseName: cert-manager
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: cert-manager
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true
+      - SkipDryRunOnMissingResource=true   # ClusterIssuer CRD doesn't exist until the chart is applied
+    retry:
+      limit: 10
+      backoff:
+        duration: 10s
+        factor: 2
+        maxDuration: 5m

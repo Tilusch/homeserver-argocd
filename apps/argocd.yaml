@@ -1,0 +1,24 @@
+# Argo CD manages its own Helm release from the wrapper chart in argocd/.
+# No resources-finalizer on purpose: deleting this Application must never delete Argo CD itself.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: argocd
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/Tilusch/homeserver-argocd.git
+    targetRevision: main
+    path: argocd
+    helm:
+      releaseName: argocd
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argocd
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - ServerSideApply=true   # Argo CD's CRDs are too large for client-side apply

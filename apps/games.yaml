@@ -1,0 +1,41 @@
+# One Application per folder in homeserver-games/games/ (shared chart in chart/, settings in games/<game>/values.yaml).
+# Adding a folder adds a game. Removing one deletes its Application but keeps its resources (no finalizer)
+# and the world volumes are never deleted (Prune=false,Delete=false on the PVCs).
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: games
+  namespace: argocd
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"]
+  generators:
+    - git:
+        repoURL: https://github.com/Tilusch/homeserver-games.git
+        revision: main
+        directories:
+          - path: games/*
+  syncPolicy:
+    preserveResourcesOnDeletion: true
+  template:
+    metadata:
+      name: '{{.path.basename}}'
+    spec:
+      project: default
+      source:
+        repoURL: https://github.com/Tilusch/homeserver-games.git
+        targetRevision: main
+        path: chart
+        helm:
+          releaseName: '{{.path.basename}}'
+          valueFiles:
+            - '../games/{{.path.basename}}/values.yaml'
+      destination:
+        server: https://kubernetes.default.svc
+        namespace: '{{.path.basename}}'
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+        syncOptions:
+          - CreateNamespace=true

@@ -1,0 +1,20 @@
+name: helm-template
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  template:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: azure/setup-helm@v4
+      - name: Build chart dependencies
+        run: helm dependency build ./argocd
+      - name: Render chart
+        run: helm template argocd ./argocd -n argocd > /dev/null

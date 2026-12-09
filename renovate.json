@@ -1,0 +1,31 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
+  "timezone": "Europe/Zurich",
+  "schedule": ["before 7am on monday"],
+  "labels": ["dependencies"],
+  "packageRules": [
+    {
+      "description": "Group each wrapper chart's Helm dependency bumps into one PR",
+      "matchManagers": ["helmv3"],
+      "groupName": "helm charts"
+    },
+    {
+      "description": "Automerge patch updates once the helm-template check passes",
+      "matchManagers": ["helmv3"],
+      "matchUpdateTypes": ["patch"],
+      "automerge": true
+    },
+    {
+      "description": "Argo CD upgrades itself; never automerge it, a broken release can't roll itself back",
+      "matchPackageNames": ["argo-cd"],
+      "automerge": false
+    },
+    {
+      "description": "Keep CI actions current without noise",
+      "matchManagers": ["github-actions"],
+      "matchUpdateTypes": ["minor", "patch", "digest"],
+      "automerge": true
+    }
+  ]
+}

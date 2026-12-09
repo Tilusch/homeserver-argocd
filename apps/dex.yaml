@@ -1,0 +1,23 @@
+# Dex: central GitHub login (OIDC) for all apps, from the homeserver-dex wrapper chart.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: dex
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/Tilusch/homeserver-dex.git
+    targetRevision: main
+    path: .
+    helm:
+      releaseName: dex
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: dex
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true

@@ -14,6 +14,14 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: azure/setup-helm@v4
+      - name: Add chart repositories
+        # `helm dependency build` only downloads from repos known to Helm; add every repo listed in Chart.yaml
+        run: |
+          i=0
+          for url in $(yq -r '.dependencies[].repository' ./argocd/Chart.yaml | sort -u); do
+            i=$((i+1)); helm repo add "dep$i" "$url"
+          done
+      - name: B
       - name: Build chart dependencies
         run: helm dependency build ./argocd
       - name: Render chart

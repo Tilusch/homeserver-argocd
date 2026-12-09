@@ -21,7 +21,6 @@ jobs:
           for url in $(yq -r '.dependencies[].repository' ./argocd/Chart.yaml | sort -u); do
             i=$((i+1)); helm repo add "dep$i" "$url"
           done
-      - name: B
       - name: Build chart dependencies
         run: helm dependency build ./argocd
       - name: Render chart

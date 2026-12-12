@@ -8,6 +8,9 @@ apps/
   argocd.yaml        # Argo CD's own Helm release (values: argocd/values.yaml)
   cert-manager.yaml  # cert-manager chart + ClusterIssuers from homeserver-cert-manager
   monitoring.yaml    # Prometheus + Grafana (Dex login) from homeserver-monitoring
+  dex.yaml           # Dex, the GitHub OIDC login, from homeserver-dex
+  games.yaml         # ApplicationSet: one app per game in homeserver-games
+  website.yaml       # the static site from homeserver-cv
 argocd/              # wrapper chart around the upstream argo-cd chart
   Chart.yaml         # pins argo-cd chart version (dependency)
   values.yaml        # values under `argo-cd:` (non-HA, Traefik ingress, Let's Encrypt cert)
@@ -71,7 +74,7 @@ Open https://argocd.tilheini.ch and log in as `admin`. After changing the passwo
 
 Argo CD logs in through the standalone Dex in [homeserver-dex](https://github.com/Tilusch/homeserver-dex) at `https://dex.tilheini.ch`. `til.heini@hotmail.com`, the primary email of the GitHub account, is mapped to `role:admin` in `argocd/values.yaml`. Any other GitHub user can sign in but gets no permissions.
 
-Argo CD needs the client secret it shares with Dex. Use the same value as `ARGOCD_CLIENT_SECRET` in `dex-secrets`, TODO, move to external secrets :
+Argo CD needs the client secret it shares with Dex. Use the same value as `ARGOCD_CLIENT_SECRET` in `dex-secrets`:
 
 ```bash
 kubectl -n argocd create secret generic argocd-oidc \

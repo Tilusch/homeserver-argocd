@@ -23,7 +23,7 @@
 
 - List exactly what is allowed: named API groups, resources and verbs.
 - No wildcards.
-- No access to Secrets unless I ask for it.
+- Never grant access to Secrets.
 - Use a namespaced Role when the resources live in one namespace. Use a ClusterRole only when the access must be cluster-wide.
 
 ## Documentation

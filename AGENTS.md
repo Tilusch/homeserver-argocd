@@ -23,7 +23,7 @@
 
 - List exactly what is allowed: named API groups, resources and verbs.
 - No wildcards.
-- Never grant access to Secrets.
+- Agents and their sandboxes never get RBAC access to Secrets. Deterministic, mostly trusted tools may have it when they need it.
 - Use a namespaced Role when the resources live in one namespace. Use a ClusterRole only when the access must be cluster-wide.
 
 ## Documentation

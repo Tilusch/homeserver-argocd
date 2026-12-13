@@ -19,27 +19,15 @@ argo-cd:
       policy.csv: |
         g, trash4til@gmail.com, role:admin
 
-  # --- Single node: no HA ---
-  redis-ha:
-    enabled: false
-  controller:
-    replicas: 1
+  # Single node, no HA: the chart's defaults already run one replica of each component, without
+  # redis-ha and without autoscaling, so nothing is set for that.
   server:
-    replicas: 1
-    autoscaling:
-      enabled: false
     ingress:
       enabled: true
       ingressClassName: traefik
       annotations:
         cert-manager.io/cluster-issuer: letsencrypt-prod
       tls: true
-  repoServer:
-    replicas: 1
-    autoscaling:
-      enabled: false
-  applicationSet:
-    replicas: 1
 
   # The bundled Dex is off: Argo CD logs in through the standalone Dex (see oidc.config).
   dex:

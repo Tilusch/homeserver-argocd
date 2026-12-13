@@ -22,7 +22,7 @@ To add an app, put a new `Application` manifest in `apps/`, then commit and push
 
 ## Bootstrap (one time)
 
-Prerequisites: both repos are pushed to GitHub as `Tilusch/homeserver-argocd` and `Tilusch/homeserver-cert-manager` on branch `main`. `argocd.tilheini.ch` resolves to the server (the wildcard record covers it). Port 80 is reachable from the internet so Let's Encrypt can validate.
+Prerequisites: this repo and every repo an Application in `apps/` points at are pushed to GitHub under `Tilusch`, on branch `main`. `argocd.tilheini.ch` resolves to the server (the wildcard record covers it). Port 80 is reachable from the internet so Let's Encrypt can validate.
 
 1. Install Argo CD once from the wrapper chart. This is the same chart the `argocd` Application uses later:
 
@@ -35,7 +35,7 @@ Prerequisites: both repos are pushed to GitHub as `Tilusch/homeserver-argocd` an
 
    Commit the generated `argocd/Chart.lock`. Don't commit `argocd/charts/*.tgz`, which `.gitignore` already excludes.
 
-2. **Private repos only:** give Argo CD read access to the repos. Create a fine-grained GitHub token with read-only **Contents** access to both repos. Store it as a credential template that covers every repo under `https://github.com/Tilusch`. It stays out of Git:
+2. **Private repos only:** give Argo CD read access to the repos. Create a fine-grained GitHub token with read-only **Contents** access to those repos. Store it as a credential template that covers every repo under `https://github.com/Tilusch`. It stays out of Git:
 
    ```bash
    kubectl -n argocd create secret generic github-tilusch \
@@ -72,7 +72,7 @@ Open https://argocd.tilheini.ch and log in as `admin`. After changing the passwo
 
 ## GitHub login (Dex)
 
-Argo CD logs in through the standalone Dex in [homeserver-dex](https://github.com/Tilusch/homeserver-dex) at `https://dex.tilheini.ch`. `til.heini@hotmail.com`, the primary email of the GitHub account, is mapped to `role:admin` in `argocd/values.yaml`. Any other GitHub user can sign in but gets no permissions.
+Argo CD logs in through the standalone Dex in [homeserver-dex](https://github.com/Tilusch/homeserver-dex) at `https://dex.tilheini.ch`. The email address in `configs.rbac.policy.csv` in `argocd/values.yaml` is mapped to `role:admin`. It has to be the primary email of the GitHub account. Dex only lets members of the GitHub organisation `jonesextra` sign in, and any other member gets in but has no permissions.
 
 Argo CD needs the client secret it shares with Dex. Use the same value as `ARGOCD_CLIENT_SECRET` in `dex-secrets`:
 

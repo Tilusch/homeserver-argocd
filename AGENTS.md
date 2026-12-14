@@ -2,7 +2,7 @@
 
 ## Checked by a program
 
-`python3 rules/check.py` decides these rules, and CI runs it on every pull request. Each finding names the file, the line and what to change, so fix what it reports.
+`rules/check.py` in homeserver-argocd decides these rules, and CI runs it on every pull request in every homeserver repository. Each finding names the file, the line and what to change, so fix what it reports. The README says how to run it.
 
 - `comment`: No comments in YAML, Helm templates and ignore files. Reasons live in README.md.
 - `flow-mapping`: Mappings are written in block style. Only an empty {} stays inline.
@@ -14,6 +14,7 @@
 - `table-row`: Every row of a README.md values table names one value that exists and says why.
 - `inline-app-values`: An Argo CD Application carries no Helm values.
 - `secret-manifest`: No Secret manifests in Git.
+- `agents-file`: AGENTS.md is the copy from the repository that holds the checker.
 
 A correction I make twice becomes a check in `rules/check.py`, with a test in `rules/test_check.py` and a line in this list. It does not become a longer rule below.
 
@@ -46,4 +47,4 @@ A correction I make twice becomes a check in `rules/check.py`, with a test in `r
 
 - Deliver changes as a pull request on a fresh branch off main.
 - Never push to main, never merge, never deploy. I review and merge myself.
-- Before opening the pull request, run helm dependency build, helm lint, helm template and python3 rules/check.py, and say what was run.
+- Before opening the pull request, run helm dependency build, helm lint, helm template and the rule check, and say what was run.

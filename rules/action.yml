@@ -1,0 +1,14 @@
+name: Check the rules
+description: Runs rules/check.py of homeserver-argocd on the repository of the workflow that calls it.
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v6
+      with:
+        python-version: "3.13"
+    - name: Install what the rule checker needs
+      shell: bash
+      run: pip install -r "$GITHUB_ACTION_PATH/requirements.txt"
+    - name: Check the rules
+      shell: bash
+      run: python3 -B "$GITHUB_ACTION_PATH/check.py" --require-dependencies

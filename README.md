@@ -18,6 +18,7 @@ rules/
   check.py           # checks the rules a program can decide, see Rules
   test_check.py      # the tests of check.py
   requirements.txt   # what check.py needs (PyYAML)
+  action.yml         # lets the workflows of the other homeserver repos run check.py
 .github/workflows/helm-template.yaml   # CI: lints and renders the chart, runs the rule check
 ```
 
@@ -37,6 +38,7 @@ Some Applications carry a setting of their own:
 |---|---|---|
 | `argocd` | `ServerSideApply=true` | Argo CD's CRDs are too large for client-side apply. |
 | `monitoring` | `ServerSideApply=true` | The Prometheus Operator CRDs are too big for client-side apply. |
+| `cert-manager` | `ServerSideApply=true` | Its CRDs can get too large for client-side apply. |
 | `cert-manager` | `SkipDryRunOnMissingResource=true` | The ClusterIssuer CRD doesn't exist until the chart is applied. |
 | `games` | `preserveResourcesOnDeletion: true`, no finalizer | Removing a game's folder deletes its Application but keeps its resources. |
 
@@ -59,7 +61,7 @@ Nothing is set for high availability. The chart's defaults already run one repli
 
 ## Rules
 
-`AGENTS.md` holds the rules that need judgment. The rules a program can decide are in `rules/check.py`. It reads the YAML files, the Helm templates, the ignore files and the table above, and each finding names the file, the line and what to change. CI runs it on every pull request.
+`AGENTS.md` holds the rules that need judgment. The rules a program can decide are in `rules/check.py`. It reads the YAML files, the Helm templates, the ignore files and the table above, and each finding names the file, the line and what to change.
 
 ```bash
 pip install -r rules/requirements.txt
@@ -71,13 +73,23 @@ helm dependency build argocd
 python3 rules/check.py
 ```
 
-The check compares `argocd/values.yaml` with the defaults of the chart that `helm dependency build` downloads into `argocd/charts/`. Without that download it skips the comparison and says so. CI adds `--require-dependencies`, which makes a missing download a failure.
+The check compares `argocd/values.yaml` with the defaults of the chart that `helm dependency build` downloads into `argocd/charts/`. Without that download it skips the comparison and says so.
 
 To see the rules, run `python3 rules/check.py --list`. A new rule goes into `rules/check.py` with a test in `rules/test_check.py` and a line in `AGENTS.md`. Run the tests with:
 
 ```bash
 python3 -m unittest discover -s rules
 ```
+
+CI (`.github/workflows/helm-template.yaml`) runs the check and its tests on every pull request, after it has linted and rendered the chart. It first adds every chart repository from `Chart.yaml`, because `helm dependency build` only downloads from repositories that Helm knows. In CI a missing download is a failure, not a skip.
+
+The other homeserver repos run the same checker. `rules/action.yml` makes it one step in their workflows, pinned to one commit of this repo:
+
+```yaml
+- uses: Tilusch/homeserver-argocd/rules@<commit>
+```
+
+`AGENTS.md` is the same file in every repo. The check fails in a repo whose copy differs from the one at that commit. To give a repo a newer checker, change the commit in its workflow and copy `AGENTS.md` over.
 
 ## Bootstrap (one time)
 

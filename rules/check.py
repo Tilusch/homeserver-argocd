@@ -24,6 +24,7 @@ RULES = {
     "table-row": "Every row of a README.md values table names one value that exists and says why.",
     "inline-app-values": "An Argo CD Application carries no Helm values.",
     "secret-manifest": "No Secret manifests in Git.",
+    "agents-file": "AGENTS.md is the copy from the repository that holds the checker.",
 }
 
 YAML_SUFFIXES = (".yaml", ".yml")
@@ -605,6 +606,35 @@ def values_findings(root, name, chart_dir, defaults, names, tables):
             )
 
 
+def agents_findings(root, canonical, notes):
+    if canonical is None:
+        return
+    canonical = Path(canonical)
+    mine = root / "AGENTS.md"
+    if not canonical.is_file():
+        notes.append(f"AGENTS.md: {canonical} is missing, so AGENTS.md cannot be compared with it.")
+        return
+    source = "the AGENTS.md next to rules/check.py, in the repository that holds the checker"
+    if not mine.is_file():
+        yield Finding(
+            "AGENTS.md", 1, 1, "agents-file",
+            f"AGENTS.md is missing. Copy {source}: the rules are the same in every repository.",
+        )
+        return
+    if mine.resolve() == canonical.resolve():
+        return
+    mine_lines = mine.read_text(encoding="utf-8", errors="replace").split("\n")
+    canonical_lines = canonical.read_text(encoding="utf-8", errors="replace").split("\n")
+    if mine_lines == canonical_lines:
+        return
+    shared = min(len(mine_lines), len(canonical_lines))
+    first = next((index for index in range(shared) if mine_lines[index] != canonical_lines[index]), shared)
+    yield Finding(
+        "AGENTS.md", first + 1, 1, "agents-file",
+        f"AGENTS.md differs from {source}, first at this line. Copy that file over this one. To change a rule, change it there.",
+    )
+
+
 def values_files(names, chart_dirs):
     associated = {}
     for name in names:
@@ -621,10 +651,10 @@ def values_files(names, chart_dirs):
     return associated
 
 
-def check(root, require_dependencies=False):
+def check(root, require_dependencies=False, canonical_agents=None):
     root = Path(root)
     notes = []
-    findings = []
+    findings = list(agents_findings(root, canonical_agents, notes))
     all_names = repository_files(root)
     chart_dirs = chart_directories(all_names)
     names = [name for name in all_names if not is_vendored(name, chart_dirs)]
@@ -690,12 +720,16 @@ def main(argv=None):
         for rule, summary in RULES.items():
             print(f"{rule}: {summary}")
         return 0
-    findings, notes = check(arguments.root, arguments.require_dependencies)
+    canonical_agents = Path(__file__).resolve().parent.parent / "AGENTS.md"
+    findings, notes = check(arguments.root, arguments.require_dependencies, canonical_agents)
+    on_github = os.environ.get("GITHUB_ACTIONS") == "true"
     for note in notes:
         print(f"skipped: {note}", file=sys.stderr)
+        if on_github:
+            print(f"::warning title=skipped::{note}")
     for finding in findings:
         print(finding)
-        if os.environ.get("GITHUB_ACTIONS") == "true":
+        if on_github:
             print(annotation(finding))
     if findings:
         print(f"{len(findings)} finding(s). Each line above says what to change.", file=sys.stderr)

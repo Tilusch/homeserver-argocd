@@ -460,6 +460,38 @@ class Manifests(RepositoryTest):
         self.assertEqual(self.found(files, "secret-manifest"), [])
 
 
+class AgentsCopy(RepositoryTest):
+    RULES_TEXT = "# Rules\n\n- one\n- two\n"
+
+    def compared(self, files):
+        canonical = self.repository({"AGENTS.md": self.RULES_TEXT}) / "AGENTS.md"
+        findings, _ = check.check(self.repository(files), canonical_agents=canonical)
+        return [(finding.path, finding.line) for finding in findings if finding.rule == "agents-file"]
+
+    def test_identical_copy_is_accepted(self):
+        self.assertEqual(self.compared({"AGENTS.md": self.RULES_TEXT}), [])
+
+    def test_changed_copy_is_reported_at_the_first_line_that_differs(self):
+        self.assertEqual(self.compared({"AGENTS.md": "# Rules\n\n- one\n- three\n"}), [("AGENTS.md", 4)])
+
+    def test_longer_copy_is_reported_at_the_first_extra_line(self):
+        self.assertEqual(self.compared({"AGENTS.md": self.RULES_TEXT + "- mine\n"}), [("AGENTS.md", 5)])
+
+    def test_missing_copy_is_reported(self):
+        self.assertEqual(self.compared({"README.md": ""}), [("AGENTS.md", 1)])
+
+    def test_the_repository_that_holds_the_checker_is_not_compared_with_itself(self):
+        root = self.repository({"AGENTS.md": self.RULES_TEXT})
+        findings, notes = check.check(root, canonical_agents=root / "AGENTS.md")
+        self.assertEqual((findings, notes), ([], []))
+
+    def test_missing_original_is_a_note_not_a_finding(self):
+        root = self.repository({"AGENTS.md": self.RULES_TEXT})
+        findings, notes = check.check(root, canonical_agents=root / "elsewhere" / "AGENTS.md")
+        self.assertEqual(findings, [])
+        self.assertEqual(len(notes), 1)
+
+
 class CommandLine(RepositoryTest):
     def run_check(self, root, environment=None):
         output = io.StringIO()
@@ -468,20 +500,31 @@ class CommandLine(RepositoryTest):
                 status = check.main([str(root)])
         return status, output.getvalue()
 
+    def clean(self):
+        agents = (Path(check.__file__).resolve().parent.parent / "AGENTS.md").read_text(encoding="utf-8")
+        return {"apps/app.yaml": "kind: Application\n", "AGENTS.md": agents}
+
     def test_clean_repository_exits_zero(self):
-        status, output = self.run_check(self.repository({"apps/app.yaml": "kind: Application\n"}))
+        status, output = self.run_check(self.repository(self.clean()))
         self.assertEqual(status, 0)
         self.assertIn("no findings", output)
 
+    def test_the_command_compares_agents_md_with_the_copy_next_to_the_checker(self):
+        files = self.clean()
+        files["AGENTS.md"] += "- my own rule\n"
+        status, output = self.run_check(self.repository(files), {"GITHUB_ACTIONS": ""})
+        self.assertEqual(status, 1)
+        self.assertIn("[agents-file]", output)
+
     def test_finding_exits_one_and_prints_file_line_column_and_rule(self):
-        root = self.repository({"apps/app.yaml": "kind: Application\nlabels: {a: b}\n"})
+        root = self.repository({**self.clean(), "apps/app.yaml": "kind: Application\nlabels: {a: b}\n"})
         status, output = self.run_check(root, {"GITHUB_ACTIONS": ""})
         self.assertEqual(status, 1)
         self.assertIn("apps/app.yaml:2:9: [flow-mapping]", output)
         self.assertNotIn("::error", output)
 
     def test_github_actions_gets_an_annotation_on_the_line(self):
-        root = self.repository({"apps/app.yaml": "kind: Application\nlabels: {a: b}\n"})
+        root = self.repository({**self.clean(), "apps/app.yaml": "kind: Application\nlabels: {a: b}\n"})
         _, output = self.run_check(root, {"GITHUB_ACTIONS": "true"})
         self.assertIn("::error file=apps/app.yaml,line=2,col=9,title=flow-mapping::", output)
 

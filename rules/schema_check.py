@@ -5,9 +5,8 @@ import os
 import sys
 from pathlib import Path
 
-import yaml
+import rendered
 
-LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 IDENTITY = {"apiVersion": {"type": "string"}, "kind": {"type": "string"}, "metadata": {"type": "object"}}
 
 
@@ -37,7 +36,7 @@ def resource_schema(schema):
 
 
 def crd_schemas(text):
-    for document in yaml.load_all(text, Loader=LOADER):
+    for document in rendered.documents(text):
         if not isinstance(document, dict) or document.get("kind") != "CustomResourceDefinition":
             continue
         spec = document.get("spec") or {}

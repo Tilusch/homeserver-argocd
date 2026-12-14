@@ -77,6 +77,12 @@ spec:
         verdict, _ = render_diff.report(twice, twice.replace("port: 80", "port: 81", 1))
         self.assertEqual(verdict, "1 changed, 0 added, 0 removed, of 3 rendered objects")
 
+    def test_an_equals_sign_as_a_value_is_read_as_text(self):
+        crd = "kind: CustomResourceDefinition\nmetadata:\n  name: matchers\nspec:\n  enum:\n    - '!='\n    - =\n    - =~\n"
+        verdict, _ = render_diff.report(crd, crd)
+        self.assertEqual(verdict, "no difference in 1 rendered objects")
+        self.assertEqual(render_diff.objects(crd)["CustomResourceDefinition -/matchers"]["spec"]["enum"], ["!=", "=", "=~"])
+
     def test_empty_documents_are_skipped(self):
         verdict, _ = render_diff.report("---\n---\n" + BASE, BASE + "---\n")
         self.assertEqual(verdict, "no difference in 2 rendered objects")

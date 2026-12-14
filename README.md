@@ -20,6 +20,7 @@ rules/
   verify.sh          # renders the manifests, validates them (kubeconform), compares them with the base
   schema_check.py    # turns the rendered CRDs into schemas and reports what kubeconform found
   render_diff.py     # compares the rendered manifests of a pull request with its base
+  rendered.py        # reads rendered manifests for the two programs above
   tools.sh           # the pinned versions of gitleaks and kubeconform
   selftest.sh        # proves in CI that both tools fail on a broken manifest and on a leaked token (fixtures/)
   test_*.py          # the tests of the Python programs

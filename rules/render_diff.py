@@ -6,7 +6,8 @@ import sys
 
 import yaml
 
-LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+import rendered
+
 DUMPER = getattr(yaml, "CSafeDumper", yaml.SafeDumper)
 MAX_DIFF_LINES = 80
 MAX_OBJECTS = 40
@@ -14,7 +15,7 @@ MAX_OBJECTS = 40
 
 def objects(text):
     found = {}
-    for document in yaml.load_all(text, Loader=LOADER):
+    for document in rendered.documents(text):
         if not isinstance(document, dict):
             continue
         metadata = document.get("metadata") or {}

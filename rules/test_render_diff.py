@@ -170,12 +170,6 @@ class Judge(unittest.TestCase):
     def ok(self, declared, diff):
         return render_diff.judge(declared, diff)[0]
 
-    def test_missing_line_fails_and_names_the_forms_and_the_real_diff(self):
-        as_declared, message = render_diff.judge(None, self.REPLICAS)
-        self.assertFalse(as_declared)
-        self.assertIn('"Rendered diff: none"', message)
-        self.assertIn("1 changed", message)
-
     def test_none_holds_only_when_nothing_differs(self):
         self.assertTrue(self.ok("none", self.SAME))
         self.assertFalse(self.ok("none", self.REPLICAS))
@@ -213,19 +207,61 @@ class Judge(unittest.TestCase):
         self.assertFalse(self.ok("whatever", self.SAME))
 
 
+class Outcome(unittest.TestCase):
+    SAME = render_diff.compare(BASE, BASE)
+    REPLICAS = render_diff.compare(BASE, BASE.replace("replicas: 1", "replicas: 2"))
+    BUMP = render_diff.compare(bumped(), bumped(chart="1.4.3", app="v3.6.5"))
+    PERSON = {"user": {"type": "User"}, "head": {"ref": "feat/more-replicas"}}
+    BOT = {"user": {"type": "Bot"}, "head": {"ref": "renovate/helm-charts"}}
+
+    def test_outside_a_pull_request_nothing_is_checked(self):
+        self.assertEqual(render_diff.outcome(None, self.REPLICAS)[0], render_diff.UNCHECKED)
+
+    def test_person_who_declares_nothing_is_not_checked(self):
+        state, message = render_diff.outcome({**self.PERSON, "body": "More replicas."}, self.REPLICAS)
+        self.assertEqual(state, render_diff.UNCHECKED)
+        self.assertIn("nothing declared, nothing checked: 1 changed", message)
+
+    def test_person_who_declares_is_checked(self):
+        self.assertEqual(render_diff.outcome({**self.PERSON, "body": "Rendered diff: none"}, self.REPLICAS)[0], render_diff.FAILED)
+        self.assertEqual(render_diff.outcome({**self.PERSON, "body": "Rendered diff: Deployment web"}, self.REPLICAS)[0], render_diff.PASSED)
+
+    def test_bot_that_declares_nothing_is_held_to_versions(self):
+        state, message = render_diff.outcome({**self.BOT, "body": "Updates the chart."}, self.BUMP)
+        self.assertEqual(state, render_diff.PASSED)
+        self.assertIn("held to versions", message)
+        state, message = render_diff.outcome({**self.BOT, "body": None}, self.REPLICAS)
+        self.assertEqual(state, render_diff.FAILED)
+        self.assertIn("Deployment site/web at spec.replicas", message)
+
+    def test_renovate_branch_of_a_person_is_held_to_versions(self):
+        request = {"user": {"type": "User"}, "head": {"ref": "renovate/argo-cd-10.x"}, "body": ""}
+        self.assertEqual(render_diff.outcome(request, self.REPLICAS)[0], render_diff.FAILED)
+        self.assertEqual(render_diff.outcome(request, self.SAME)[0], render_diff.PASSED)
+
+    def test_line_in_a_bot_pull_request_is_what_counts(self):
+        self.assertEqual(render_diff.outcome({**self.BOT, "body": "Rendered diff: Deployment web"}, self.REPLICAS)[0], render_diff.PASSED)
+        self.assertEqual(render_diff.outcome({**self.BOT, "body": "Rendered diff: none"}, self.BUMP)[0], render_diff.FAILED)
+
+    def test_pull_request_without_author_and_branch_counts_as_a_person(self):
+        self.assertEqual(render_diff.outcome({"body": None}, self.REPLICAS)[0], render_diff.UNCHECKED)
+
+
 class CommandLine(unittest.TestCase):
-    def run_diff(self, base, head, description="absent"):
+    def run_diff(self, base, head, description="absent", request=None):
         with tempfile.TemporaryDirectory() as directory:
             Path(directory, "base.yaml").write_text(base, encoding="utf-8")
             Path(directory, "head.yaml").write_text(head, encoding="utf-8")
             environment = {"GITHUB_ACTIONS": "true", "GITHUB_STEP_SUMMARY": "", "GITHUB_EVENT_PATH": ""}
             if description != "absent":
                 event = Path(directory, "event.json")
-                event.write_text(json.dumps({"pull_request": {"body": description}}), encoding="utf-8")
+                event.write_text(json.dumps({"pull_request": {"body": description, **(request or {})}}), encoding="utf-8")
                 environment["GITHUB_EVENT_PATH"] = str(event)
+            comment = Path(directory, "comment.md")
             output = io.StringIO()
             with contextlib.redirect_stdout(output), mock.patch.dict(os.environ, environment):
-                status = render_diff.main([str(Path(directory, "base.yaml")), str(Path(directory, "head.yaml"))])
+                status = render_diff.main(["--comment", str(comment), str(Path(directory, "base.yaml")), str(Path(directory, "head.yaml"))])
+            self.comment = comment.read_text(encoding="utf-8")
         return status, output.getvalue()
 
     def test_outside_a_pull_request_the_diff_is_only_reported(self):
@@ -237,16 +273,31 @@ class CommandLine(unittest.TestCase):
         status, output = self.run_diff(BASE, BASE, "Rendered diff: none")
         self.assertEqual(status, 0)
         self.assertIn("::notice title=Rendered manifests::as declared (none): no difference in 2 rendered objects", output)
+        self.assertIn("**Checked:** as declared (none)", self.comment)
 
     def test_pull_request_whose_diff_is_not_the_declared_one_fails(self):
         status, output = self.run_diff(BASE, BASE.replace("replicas: 1", "replicas: 2"), "Rendered diff: none")
         self.assertEqual(status, render_diff.NOT_AS_DECLARED)
         self.assertIn("::error title=Rendered manifests::declared none, but 1 changed", output)
+        self.assertIn("**Check failed:** declared none", self.comment)
+        self.assertIn("-  replicas: 1", self.comment)
 
-    def test_pull_request_with_an_empty_description_fails(self):
-        status, output = self.run_diff(BASE, BASE, None)
+    def test_pull_request_that_declares_nothing_passes_and_shows_the_diff(self):
+        status, output = self.run_diff(BASE, BASE.replace("replicas: 1", "replicas: 2"), None)
+        self.assertEqual(status, 0)
+        self.assertIn("::notice title=Rendered manifests::nothing declared, nothing checked: 1 changed", output)
+        self.assertIn("**Not checked:** the description has no `Rendered diff:` line", self.comment)
+        self.assertIn("+  replicas: 2", self.comment)
+
+    def test_bot_pull_request_that_changes_more_than_versions_fails(self):
+        status, output = self.run_diff(BASE, BASE.replace("replicas: 1", "replicas: 2"), "", request={"user": {"type": "Bot"}, "head": {"ref": "renovate/web-1.x"}})
         self.assertEqual(status, render_diff.NOT_AS_DECLARED)
-        self.assertIn("does not say what the rendered diff should be", output)
+        self.assertIn("::error title=Rendered manifests::held to versions", output)
+
+    def test_bot_pull_request_that_only_moves_versions_passes(self):
+        status, output = self.run_diff(bumped(), bumped(chart="1.4.3", app="v3.6.5"), "", request={"user": {"type": "Bot"}, "head": {"ref": "renovate/web-1.x"}})
+        self.assertEqual(status, 0)
+        self.assertIn("**Checked:** held to versions", self.comment)
 
 
 if __name__ == "__main__":

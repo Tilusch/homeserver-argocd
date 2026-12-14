@@ -15,6 +15,10 @@ DUMPER = getattr(yaml, "CSafeDumper", yaml.SafeDumper)
 MAX_DIFF_LINES = 80
 MAX_OBJECTS = 40
 NOT_AS_DECLARED = 3
+PASSED = "passed"
+FAILED = "failed"
+UNCHECKED = "unchecked"
+HELD = "held to versions, because the description declares nothing and the pull request comes from a bot or a renovate/ branch"
 VERSION = re.compile(
     r"sha256:[0-9a-f]{64}"
     r"|\b[0-9a-f]{40,64}\b"
@@ -156,20 +160,25 @@ def matches(wanted, key):
     return wanted[0] == kind and wanted[2] == name and wanted[1] in (None, namespace)
 
 
+def beyond(diff):
+    if diff.added or diff.removed:
+        return f"objects are added or removed: {', '.join((diff.added + diff.removed)[:8])}"
+    if diff.beyond_versions:
+        name, paths = next(iter(diff.beyond_versions.items()))
+        return f"{len(diff.beyond_versions)} object(s) change more than version numbers, image tags and checksums. First one: {name} at {', '.join(paths[:4])}"
+    return None
+
+
 def judge(declared, diff):
-    if declared is None:
-        return False, f"the pull request does not say what the rendered diff should be. Add one line to its description: {FORMS}. This time the diff is: {diff.verdict}."
     word = declared.lower()
     if word == "none":
         if diff.differing:
             return False, f"declared none, but {diff.verdict}: {', '.join(diff.differing[:8])}. Either the change does more than intended, or the line in the description has to name these objects."
         return True, f"as declared (none): {diff.verdict}"
     if word in ("versions", "version"):
-        if diff.added or diff.removed:
-            return False, f"declared versions, but objects are added or removed: {', '.join((diff.added + diff.removed)[:8])}. Look at the diff in the summary, then name the objects in the description if this is wanted."
-        if diff.beyond_versions:
-            name, paths = next(iter(diff.beyond_versions.items()))
-            return False, f"declared versions, but {len(diff.beyond_versions)} object(s) change more than version numbers, image tags and checksums. First one: {name} at {', '.join(paths[:4])}. Look at the diff in the summary, then name the objects in the description if this is wanted."
+        more = beyond(diff)
+        if more:
+            return False, f"declared versions, but {more}. Look at the diff, then name the objects in the description if this is wanted."
         return True, f"as declared (versions): {diff.verdict}"
     wanted = list(declared_objects(declared))
     if not wanted:
@@ -186,39 +195,71 @@ def judge(declared, diff):
     return True, f"as declared ({declared}): {diff.verdict}"
 
 
-def pull_request_description():
+def pull_request():
     path = os.environ.get("GITHUB_EVENT_PATH")
     if not path or not os.path.isfile(path):
         return None
     with open(path, encoding="utf-8") as source:
-        pull_request = (json.load(source) or {}).get("pull_request")
-    return None if pull_request is None else (pull_request.get("body") or "")
+        return (json.load(source) or {}).get("pull_request")
+
+
+def unattended(request):
+    author = (request.get("user") or {}).get("type")
+    branch = (request.get("head") or {}).get("ref") or ""
+    return author == "Bot" or branch.startswith("renovate/")
+
+
+def outcome(request, diff):
+    if request is None:
+        return UNCHECKED, diff.verdict
+    declared = declaration(request.get("body"))
+    if declared is not None:
+        as_declared, message = judge(declared, diff)
+        return (PASSED if as_declared else FAILED), message
+    if not unattended(request):
+        return UNCHECKED, f"nothing declared, nothing checked: {diff.verdict}"
+    more = beyond(diff)
+    if more:
+        return FAILED, f"{HELD}, but {more}. Look at the diff, then merge it by hand if this is wanted."
+    return PASSED, f"{HELD}: {diff.verdict}"
+
+
+def verdict_line(state, message, request):
+    if state == PASSED:
+        return f"**Checked:** {message}"
+    if state == FAILED:
+        return f"**Check failed:** {message}"
+    if request is None:
+        return ""
+    return "**Not checked:** the description has no `Rendered diff:` line. With one, CI fails when the real diff is another one: `Rendered diff: none`, `Rendered diff: versions` or `Rendered diff: Deployment web, ConfigMap settings`."
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
-        description="Compares two files of rendered manifests object by object. On a pull request it also checks the result against the line 'Rendered diff: ...' of the description."
+        description="Compares two files of rendered manifests object by object. On a pull request it also checks the result against the line 'Rendered diff: ...' of the description, when there is one."
     )
     parser.add_argument("base", help="manifests rendered from the base of the pull request")
     parser.add_argument("head", help="manifests rendered from the pull request")
+    parser.add_argument("--comment", help="file that receives the text for the comment on the pull request")
     arguments = parser.parse_args(argv)
     with open(arguments.base, encoding="utf-8") as base, open(arguments.head, encoding="utf-8") as head:
         diff = compare(base.read(), head.read())
-    description = pull_request_description()
-    as_declared, message = (True, diff.verdict) if description is None else judge(declaration(description), diff)
+    request = pull_request()
+    state, message = outcome(request, diff)
+    line = verdict_line(state, message, request)
+    text = markdown(diff) + (f"\n{line}\n" if line else "")
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
-    if summary:
-        with open(summary, "a", encoding="utf-8") as target:
-            target.write(markdown(diff))
-            if description is not None:
-                target.write(f"\n{'As declared' if as_declared else 'Not as declared'}: {message}\n")
+    for path in (summary, arguments.comment):
+        if path:
+            with open(path, "a", encoding="utf-8") as target:
+                target.write(text)
     if os.environ.get("GITHUB_ACTIONS") == "true":
         escaped = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-        level = "notice" if as_declared else "error"
+        level = "error" if state == FAILED else "notice"
         print(f"::{level} title=Rendered manifests::{escaped}")
     else:
-        print(markdown(diff) if not summary else message)
-    return 0 if as_declared else NOT_AS_DECLARED
+        print(text if not summary else message)
+    return NOT_AS_DECLARED if state == FAILED else 0
 
 
 if __name__ == "__main__":

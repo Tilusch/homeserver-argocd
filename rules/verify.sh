@@ -12,11 +12,18 @@ git worktree remove --force "$base" > /dev/null 2>&1
 rm -rf "$work"
 mkdir -p "$work"
 
-bash -euo pipefail -c "$RENDER" > "$work/head.yaml" 2> "$work/head.log" \
-  || fail "Rendered manifests" "the manifests do not render. $(tail -n 3 "$work/head.log" | tr '\n' ' ')"
+comment() {
+  printf '### Rendered manifests\n\n%s\n' "$1" > "$work/comment.md"
+}
+
+if ! bash -euo pipefail -c "$RENDER" > "$work/head.yaml" 2> "$work/head.log"; then
+  comment "The manifests of the pull request do not render, so there is nothing to compare."
+  fail "Rendered manifests" "the manifests do not render. $(tail -n 3 "$work/head.log" | tr '\n' ' ')"
+fi
 
 not_compared() {
   warn "Rendered manifests" "not compared with the base: $1"
+  comment "Not compared with the base: $1"
   if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
     printf '### Rendered manifests\n\nNot compared with the base: %s\n' "$1" >> "$GITHUB_STEP_SUMMARY"
   fi
@@ -32,7 +39,7 @@ compare() {
   git worktree add --quiet --detach "$base" FETCH_HEAD || { not_compared "the base branch could not be checked out."; return 0; }
   (cd "$base" && bash -euo pipefail -c "$RENDER") > "$work/base.yaml" 2> "$work/base.log" \
     || { not_compared "the base branch does not render. $(tail -n 3 "$work/base.log" | tr '\n' ' ')"; return 0; }
-  python3 -B "$here/render_diff.py" "$work/base.yaml" "$work/head.yaml"
+  python3 -B "$here/render_diff.py" --comment "$work/comment.md" "$work/base.yaml" "$work/head.yaml"
   local code=$?
   if [ "$code" -eq 3 ]; then
     return 1

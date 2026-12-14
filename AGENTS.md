@@ -14,6 +14,7 @@
 - `table-row`: Every row of a README.md values table names one value that exists and says why.
 - `inline-app-values`: An Argo CD Application carries no Helm values.
 - `secret-manifest`: No Secret manifests in Git.
+- `resource-limits`: Workloads get resource requests and no limits.
 - `agents-file`: AGENTS.md is the copy from the repository that holds the checker.
 
 A correction I make twice becomes a check in `rules/check.py`, with a test in `rules/test_check.py` and a line in this list. It does not become a longer rule below.
@@ -24,6 +25,7 @@ A correction I make twice becomes a check in `rules/check.py`, with a test in `r
 - Wrap the upstream chart: declare it as a dependency in Chart.yaml, and put my settings under its key in values.yaml.
 - Shared logic for several similar charts goes into a library chart. Files that belong to one app stay in that app's chart.
 - Generate ConfigMaps from the chart's files/ folder instead of pasting file content into templates or values.
+- Size a resource request so that it reserves what the component needs at least.
 
 ## Secrets
 

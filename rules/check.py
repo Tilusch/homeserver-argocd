@@ -24,6 +24,7 @@ RULES = {
     "table-row": "Every row of a README.md values table names one value that exists and says why.",
     "inline-app-values": "An Argo CD Application carries no Helm values.",
     "secret-manifest": "No Secret manifests in Git.",
+    "resource-limits": "Workloads get resource requests and no limits.",
     "agents-file": "AGENTS.md is the copy from the repository that holds the checker.",
 }
 
@@ -36,6 +37,9 @@ EXACT_VERSION = re.compile(
     r"v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?"
 )
 ACTION = re.compile(r"\{\{.*?\}\}", re.S)
+RESOURCES_KEY = re.compile(r"^( *)(?:- )?resources:[ \t]*$")
+LIMITS_KEY = re.compile(r"^ *limits:")
+LIMITS_MESSAGE = "resource limit. Delete `limits` and keep `requests`: a request reserves what the component needs at least, and no workload gets a limit."
 SECRET_KIND = re.compile(r"(?m)^kind:[ \t]*[\"']?Secret[\"']?[ \t]*$")
 VALUES_INDEX = re.compile(r'index\s+\$?(?:\.\w+)*\.Values\s+"([^"]+)"')
 VALUES_FIELD = re.compile(r"\.Values\.([A-Za-z_]\w*)")
@@ -333,6 +337,42 @@ def manifest_findings(name, documents):
                     name, setting.start_mark.line + 1, setting.start_mark.column + 1, "inline-app-values",
                     f"helm.{setting.value} in an Argo CD {kind}. Put the settings in the chart's values.yaml and let the Application only point at the chart.",
                 )
+
+
+def limit_findings(name, documents):
+    def limits(node):
+        if isinstance(node, yaml.MappingNode):
+            for key, value in node.value:
+                if key.value == "resources" and isinstance(value, yaml.MappingNode):
+                    for inner, _ in value.value:
+                        if inner.value == "limits":
+                            yield inner
+                yield from limits(value)
+        elif isinstance(node, yaml.SequenceNode):
+            for item in node.value:
+                yield from limits(item)
+
+    for document in documents:
+        for key in limits(document):
+            yield Finding(name, key.start_mark.line + 1, key.start_mark.column + 1, "resource-limits", LIMITS_MESSAGE)
+
+
+def template_limit_findings(name, masked):
+    lines = masked.split("\n")
+    for number, line in enumerate(lines):
+        resources = RESOURCES_KEY.match(line)
+        if not resources:
+            continue
+        indent = len(resources.group(1))
+        for below in range(number + 1, len(lines)):
+            text = lines[below]
+            if not text.strip():
+                continue
+            depth = len(text) - len(text.lstrip(" "))
+            if depth <= indent:
+                break
+            if LIMITS_KEY.match(text):
+                yield Finding(name, below + 1, depth + 1, "resource-limits", LIMITS_MESSAGE)
 
 
 def template_secret_findings(name, masked):
@@ -674,8 +714,10 @@ def check(root, require_dependencies=False, canonical_agents=None):
             findings.extend(ignore_file_findings(name, (root / name).read_text(encoding="utf-8", errors="replace")))
         elif is_template(name, chart_dirs):
             text = (root / name).read_text(encoding="utf-8", errors="replace")
+            masked = mask_template(text)[0]
             findings.extend(style_findings(name, text, template=True))
-            findings.extend(template_secret_findings(name, mask_template(text)[0]))
+            findings.extend(template_secret_findings(name, masked))
+            findings.extend(template_limit_findings(name, masked))
         elif name.endswith(YAML_SUFFIXES):
             text = (root / name).read_text(encoding="utf-8", errors="replace")
             try:
@@ -685,6 +727,7 @@ def check(root, require_dependencies=False, canonical_agents=None):
                 continue
             findings.extend(style_findings(name, text, reasons_table=name in values_of))
             findings.extend(manifest_findings(name, documents))
+            findings.extend(limit_findings(name, documents))
 
     readme = root / "README.md"
     tables = readme_tables(readme.read_text(encoding="utf-8")) if readme.is_file() else {}

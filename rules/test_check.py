@@ -472,6 +472,76 @@ class Manifests(RepositoryTest):
         self.assertEqual(self.found(files, "secret-manifest"), [])
 
 
+class ResourceLimits(RepositoryTest):
+    CHART = "apiVersion: v2\nname: own\nversion: 0.1.0\n"
+
+    def test_limit_in_a_values_file_is_reported_at_its_line(self):
+        values = "upstream:\n  resources:\n    requests:\n      memory: 64Mi\n    limits:\n      memory: 128Mi\n"
+        self.assertEqual(self.found(self.wrapper(values), "resource-limits"), [("values.yaml", 5)])
+
+    def test_limit_of_a_nested_component_is_reported(self):
+        values = "upstream:\n  webhook:\n    resources:\n      limits:\n        cpu: 100m\n"
+        self.assertEqual(self.found(self.wrapper(values), "resource-limits"), [("values.yaml", 4)])
+
+    def test_requests_alone_are_accepted(self):
+        values = "upstream:\n  resources:\n    requests:\n      cpu: 10m\n      memory: 32Mi\n"
+        self.assertEqual(self.found(self.wrapper(values), "resource-limits"), [])
+
+    def test_storage_request_and_rbac_resources_are_not_limits(self):
+        values = (
+            "upstream:\n"
+            "  storage:\n"
+            "    resources:\n"
+            "      requests:\n"
+            "        storage: 5Gi\n"
+            "  rules:\n"
+            "    - resources: [pods, limits]\n"
+            "      verbs: [get]\n"
+        )
+        self.assertEqual(self.found(self.wrapper(values), "resource-limits"), [])
+
+    def test_limit_written_in_a_template_is_reported(self):
+        template = (
+            "containers:\n"
+            "  - name: web\n"
+            "    image: {{ .Values.image }}\n"
+            "    resources:\n"
+            "      requests:\n"
+            "        memory: 16Mi\n"
+            "      limits:\n"
+            "        memory: 64Mi\n"
+            "    ports:\n"
+            "      - containerPort: 8080\n"
+        )
+        files = {"Chart.yaml": self.CHART, "templates/deployment.yaml": template}
+        self.assertEqual(self.found(files, "resource-limits"), [("templates/deployment.yaml", 7)])
+
+    def test_template_that_takes_its_resources_from_the_values_is_accepted(self):
+        template = (
+            "containers:\n"
+            "  - name: web\n"
+            "    resources:\n"
+            "      {{- toYaml .Values.resources | nindent 6 }}\n"
+            "    limits: unrelated\n"
+        )
+        files = {"Chart.yaml": self.CHART, "templates/deployment.yaml": template}
+        self.assertEqual(self.found(files, "resource-limits"), [])
+
+    def test_limit_in_a_plain_manifest_is_reported(self):
+        manifest = (
+            "kind: Deployment\n"
+            "spec:\n"
+            "  template:\n"
+            "    spec:\n"
+            "      containers:\n"
+            "        - name: web\n"
+            "          resources:\n"
+            "            limits:\n"
+            "              memory: 64Mi\n"
+        )
+        self.assertEqual(self.found({"apps/web.yaml": manifest}, "resource-limits"), [("apps/web.yaml", 8)])
+
+
 class AgentsCopy(RepositoryTest):
     RULES_TEXT = "# Rules\n\n- one\n- two\n"
 

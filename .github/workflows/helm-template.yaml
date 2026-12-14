@@ -32,3 +32,5 @@ jobs:
             for f in apps/*.yaml; do echo ---; cat "$f"; echo; done
       - name: Test the rule checker
         run: python3 -B -m unittest discover -s rules -v
+      - name: Test the checks end to end
+        run: bash rules/selftest.sh

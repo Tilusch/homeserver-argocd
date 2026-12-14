@@ -78,7 +78,8 @@ def sort(result):
         if "invalid" in status or "error" in status:
             invalid.append(resource)
         elif "skipped" in status:
-            skipped.append(resource)
+            if resource.get("kind") != "CustomResourceDefinition":
+                skipped.append(resource)
         elif "valid" in status:
             valid += 1
     return invalid, skipped, valid

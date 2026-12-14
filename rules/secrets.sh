@@ -19,4 +19,4 @@ fi
 "$TOOL" git --redact --no-banner --exit-code 0 --report-format json --report-path "$work/report.json" . > "$work/gitleaks.log" 2>&1 \
   || fail "Secret scan" "gitleaks did not run. $(tail -n 2 "$work/gitleaks.log" | tr '\n' ' ')"
 
-python3 -B "$here/secret_report.py" "$work/report.json"
+python3 -B "$here/secret_report.py" "$work/report.json" "$(git rev-list --all --count)"

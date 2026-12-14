@@ -31,7 +31,12 @@ def main(argv=None):
     if report:
         print(f"{len(report)} possible secret(s) in the Git history.", file=sys.stderr)
         return 1
-    print("secrets: no findings in the Git history")
+    commits = arguments[1] if len(arguments) > 1 else "all"
+    verdict = f"no findings in {commits} commits"
+    if on_github:
+        print(f"::notice title=Secret scan::{verdict}")
+    else:
+        print(f"secrets: {verdict}")
     return 0
 
 

@@ -21,6 +21,7 @@ rules/
   schema_check.py    # turns the rendered CRDs into schemas and reports what kubeconform found
   render_diff.py     # compares the rendered manifests of a pull request with its base
   tools.sh           # the pinned versions of gitleaks and kubeconform
+  selftest.sh        # proves in CI that both tools fail on a broken manifest and on a leaked token (fixtures/)
   test_*.py          # the tests of the Python programs
   requirements.txt   # what the Python programs need (PyYAML)
   action.yml         # lets the workflows of every homeserver repo run all of it
@@ -93,7 +94,7 @@ CI (`.github/workflows/helm-template.yaml`) runs the check and its tests on ever
 CI runs three more verifications. Each one reports in the summary of the run and as an annotation.
 
 - **Secrets:** gitleaks scans the whole Git history. A finding fails the run. If it is real, replace the secret. If it is not one, the message names the line to add to `.gitleaksignore`.
-- **Schemas:** kubeconform validates every rendered object in strict mode, so a field that does not exist fails the run. The schemas of Kubernetes come from kubeconform. The schemas of custom resources are taken from the CRDs in the rendered manifests, so they match the installed version. For a kind whose CRD is not rendered here, the public CRDs catalog is the fallback. An object with no schema anywhere is a warning.
+- **Schemas:** kubeconform validates every rendered object in strict mode, so a field that does not exist fails the run. The schemas of Kubernetes come from kubeconform. The schemas of custom resources are taken from the CRDs in the rendered manifests, so they match the installed version. For a kind whose CRD is not rendered here, the public CRDs catalog is the fallback. An object with no schema anywhere is a warning. The CRD objects themselves are not validated.
 - **Rendered diff:** on a pull request, the manifests are rendered twice, from the pull request and from its base. The summary lists which objects are added, removed or changed, with a diff of each changed one. Comments and the order of keys are not compared. This is evidence to read before merging, and it never fails the run.
 
 With `helm`, `kubeconform` and `gitleaks` installed, the same two scripts run locally:

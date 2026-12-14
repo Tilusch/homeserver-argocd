@@ -170,6 +170,12 @@ class Report(unittest.TestCase):
         self.assertIn("::warning title=Schema validation::1 rendered object(s) have no schema", output)
         self.assertIn("Middleware (traefik.io/v1alpha1)", output)
 
+    def test_crd_objects_themselves_are_not_validated_and_not_reported(self):
+        result = {"resources": [{"kind": "CustomResourceDefinition", "name": "widgets.example.com", "version": "apiextensions.k8s.io/v1", "status": "statusSkipped", "msg": ""}]}
+        status, output = self.run_report(result)
+        self.assertEqual(status, 0)
+        self.assertNotIn("::warning", output)
+
     def test_output_that_is_not_a_result_fails(self):
         status, output = self.run_report("could not open file")
         self.assertEqual(status, 1)

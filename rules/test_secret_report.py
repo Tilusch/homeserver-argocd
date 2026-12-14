@@ -35,7 +35,7 @@ class SecretReport(unittest.TestCase):
             with self.subTest(report=report):
                 status, output = self.run_report(report)
                 self.assertEqual(status, 0)
-                self.assertIn("no findings", output)
+                self.assertIn("::notice title=Secret scan::no findings in all commits", output)
 
     def test_finding_fails_with_file_line_commit_and_the_line_for_the_ignore_file(self):
         status, output = self.run_report([FINDING])

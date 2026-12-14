@@ -1,6 +1,6 @@
 KUBECONFORM_VERSION="v0.7.0"
 GITLEAKS_VERSION="8.26.0"
-TOOLS_DIR="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/rules-tools"
+TOOLS_DIR="${TOOLS_DIR:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/rules-tools}"
 
 fail() {
   echo "::error title=$1::$2"

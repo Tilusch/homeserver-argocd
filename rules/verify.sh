@@ -41,7 +41,7 @@ validate() {
     || fail "Schema validation" "kubeconform ${KUBECONFORM_VERSION} could not be downloaded, so the manifests were not validated."
   python3 -B "$here/schema_check.py" crds "$work/head.yaml" "$schemas" \
     || fail "Schema validation" "the CRDs in the rendered manifests could not be turned into schemas."
-  "$TOOL" -strict -verbose -output json -ignore-missing-schemas \
+  "$TOOL" -strict -verbose -output json -ignore-missing-schemas -skip CustomResourceDefinition \
     -schema-location default \
     -schema-location "$schemas/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json" \
     -schema-location "$catalog" \

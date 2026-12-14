@@ -4,6 +4,7 @@
   "timezone": "Europe/Zurich",
   "schedule": ["before 7am on monday"],
   "labels": ["dependencies"],
+  "prBodyNotes": ["Rendered diff: versions"],
   "packageRules": [
     {
       "description": "Group each wrapper chart's Helm dependency bumps into one PR",

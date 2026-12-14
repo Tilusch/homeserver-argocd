@@ -51,7 +51,7 @@ A correction I make twice becomes a check in `rules/check.py`, with a test in `r
 
 ## Delivery
 
-- Before changing anything, say how the change will be verified and what the rendered diff should show: no difference, or which objects change. Afterwards compare that with what CI reports.
+- Before changing anything, say how the change will be verified and what the rendered diff should show. Put the second part into the pull request description as one line: `Rendered diff: none`, `Rendered diff: versions` (only version numbers, image tags and checksums differ) or `Rendered diff: Deployment web, ConfigMap settings` (exactly these objects differ). CI fails when the real diff is another one.
 - Deliver changes as a pull request on a fresh branch off main.
 - Never push to main, never merge, never deploy. I review and merge myself.
 - Before opening the pull request, run helm dependency build, helm lint, helm template and the rule check, and say what was run.

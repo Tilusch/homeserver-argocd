@@ -96,7 +96,12 @@ CI runs three more verifications. Each one reports in the summary of the run and
 
 - **Secrets:** gitleaks scans the whole Git history. A finding fails the run. If it is real, replace the secret. If it is not one, the message names the line to add to `.gitleaksignore`.
 - **Schemas:** kubeconform validates every rendered object in strict mode, so a field that does not exist fails the run. The schemas of Kubernetes come from kubeconform. The schemas of custom resources are taken from the CRDs in the rendered manifests, so they match the installed version. For a kind whose CRD is not rendered here, the public CRDs catalog is the fallback. An object with no schema anywhere is a warning. The CRD objects themselves are not validated.
-- **Rendered diff:** on a pull request, the manifests are rendered twice, from the pull request and from its base. The summary lists which objects are added, removed or changed, with a diff of each changed one. Comments and the order of keys are not compared. This is evidence to read before merging, and it never fails the run.
+- **Rendered diff:** on a pull request, the manifests are rendered twice, from the pull request and from its base. The summary lists which objects are added, removed or changed, with a diff of each changed one. Comments and the order of keys are not compared. The description of the pull request has to say in one line what this diff should be, and the run fails when it is another one:
+  - `Rendered diff: none`: nothing differs.
+  - `Rendered diff: versions`: existing objects differ only in version numbers, image tags and checksums. Nothing is added or removed.
+  - `Rendered diff: Deployment web, ConfigMap settings`: exactly these objects are added, removed or changed. A named object that did not change fails too, which is what a mistyped key looks like.
+
+Renovate writes `Rendered diff: versions` into its own pull requests (`prBodyNotes` in `renovate.json`). An update that only moves versions passes and can merge by itself. One that does more fails and waits for a look at the diff. Editing a description runs the workflow again.
 
 With `helm`, `kubeconform` and `gitleaks` installed, the same two scripts run locally:
 

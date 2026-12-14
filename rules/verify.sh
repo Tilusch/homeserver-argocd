@@ -32,8 +32,15 @@ compare() {
   git worktree add --quiet --detach "$base" FETCH_HEAD || { not_compared "the base branch could not be checked out."; return 0; }
   (cd "$base" && bash -euo pipefail -c "$RENDER") > "$work/base.yaml" 2> "$work/base.log" \
     || { not_compared "the base branch does not render. $(tail -n 3 "$work/base.log" | tr '\n' ' ')"; return 0; }
-  python3 -B "$here/render_diff.py" "$work/base.yaml" "$work/head.yaml" \
-    || not_compared "the rendered manifests could not be read."
+  python3 -B "$here/render_diff.py" "$work/base.yaml" "$work/head.yaml"
+  local code=$?
+  if [ "$code" -eq 3 ]; then
+    return 1
+  fi
+  if [ "$code" -ne 0 ]; then
+    not_compared "the rendered manifests could not be read."
+  fi
+  return 0
 }
 
 validate() {
@@ -50,5 +57,8 @@ validate() {
     || exit 1
 }
 
-compare
-validate
+(compare)
+compared=$?
+(validate)
+validated=$?
+[ "$compared" -eq 0 ] && [ "$validated" -eq 0 ]

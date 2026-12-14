@@ -19,7 +19,7 @@ rules/
   secrets.sh         # scans the Git history for secrets (gitleaks), with secret_report.py
   verify.sh          # renders the manifests, validates them (kubeconform), compares them with the base
   schema_check.py    # turns the rendered CRDs into schemas and reports what kubeconform found
-  render_diff.py     # compares the rendered manifests of a pull request with its base
+  render_diff.py     # compares the rendered manifests of a pull request with its base and with what its description declares
   rendered.py        # reads rendered manifests for the two programs above
   tools.sh           # the pinned versions of gitleaks and kubeconform
   selftest.sh        # proves in CI that both tools fail on a broken manifest and on a leaked token (fixtures/)
@@ -124,7 +124,31 @@ The other homeserver repos run the same checks. `rules/action.yml` makes them on
       helm template dex . -n dex
 ```
 
-`AGENTS.md` is the same file in every repo. The check fails in a repo whose copy differs from the one at that commit. To give a repo a newer checker, change the commit in its workflow and copy `AGENTS.md` over.
+These repos use it, each in `.github/workflows/helm-template.yaml`:
+
+| Repo | What `render` prints |
+| --- | --- |
+| [homeserver-monitoring](https://github.com/Tilusch/homeserver-monitoring) | the chart, CRDs included |
+| [homeserver-dex](https://github.com/Tilusch/homeserver-dex) | the chart, CRDs included |
+| [homeserver-cert-manager](https://github.com/Tilusch/homeserver-cert-manager) | the chart, CRDs included |
+| [homeserver-games](https://github.com/Tilusch/homeserver-games) | every chart under `games/` |
+| [homeserver-cv](https://github.com/Tilusch/homeserver-cv) | the chart in `chart/` |
+
+The commit is written in one place per repo, the `uses:` line of that workflow, and in no README. With the repos cloned next to each other, this shows which commit each one runs:
+
+```bash
+grep -h 'homeserver-argocd/rules@' ../homeserver-*/.github/workflows/helm-template.yaml
+```
+
+`AGENTS.md` is the same file in every repo. The check fails in a repo whose copy differs from the one at its pinned commit.
+
+A change to the checker or to `AGENTS.md` reaches another repo only when its commit moves. Renovate does not move it: it skips an action that is pinned to a bare commit, and the version comment that would turn the updates on is a comment. To move it:
+
+1. Merge the change in this repo.
+2. In the other repo, put the new commit of `main` into the `uses:` line and copy `AGENTS.md` from this repo, in one pull request. Its description says `Rendered diff: none`.
+3. That pull request already runs the new checker, so a passing run means the repo satisfies it.
+
+A repo that stays on an older commit keeps passing with the older checker. A new repo that uses the action gets a row in the table above.
 
 ## Bootstrap (one time)
 

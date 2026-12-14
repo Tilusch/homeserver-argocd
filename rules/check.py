@@ -1,0 +1,708 @@
+#!/usr/bin/env python3
+import argparse
+import bisect
+import io
+import json
+import os
+import re
+import subprocess
+import sys
+import tarfile
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
+
+import yaml
+
+RULES = {
+    "comment": "No comments in YAML, Helm templates and ignore files. Reasons live in README.md.",
+    "flow-mapping": "Mappings are written in block style. Only an empty {} stays inline.",
+    "flow-sequence": "An inline list stays on one line.",
+    "dependency-pin": "Chart dependencies are pinned to one exact version.",
+    "repeats-default": "No value repeats the default of the upstream chart.",
+    "unused-key": "No top-level values key that no chart reads.",
+    "unexplained-value": "Every value has a row in its README.md table that says why it is set.",
+    "table-row": "Every row of a README.md values table names one value that exists and says why.",
+    "inline-app-values": "An Argo CD Application carries no Helm values.",
+    "secret-manifest": "No Secret manifests in Git.",
+}
+
+YAML_SUFFIXES = (".yaml", ".yml")
+TEMPLATE_SUFFIXES = (".yaml", ".yml", ".tpl")
+IGNORE_FILES = (".gitignore", ".helmignore", ".dockerignore")
+HELM_RESERVED_KEYS = ("global", "tags")
+INLINE_VALUE_KEYS = ("values", "valuesObject", "parameters")
+EXACT_VERSION = re.compile(
+    r"v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?"
+)
+ACTION = re.compile(r"\{\{.*?\}\}", re.S)
+SECRET_KIND = re.compile(r"(?m)^kind:[ \t]*[\"']?Secret[\"']?[ \t]*$")
+VALUES_INDEX = re.compile(r'index\s+\$?(?:\.\w+)*\.Values\s+"([^"]+)"')
+VALUES_FIELD = re.compile(r"\.Values\.([A-Za-z_]\w*)")
+VALUES_WHOLE = re.compile(r"\.Values(?![.\w])")
+BARE_SEGMENT = re.compile(r"[A-Za-z0-9_/-]+")
+PATH_SEGMENT = re.compile(r'"([^"]*)"|([^."]+)')
+CODE_CELL = re.compile(r"`([^`]+)`")
+MASK = "\x00"
+
+
+@dataclass(frozen=True, order=True)
+class Finding:
+    path: str
+    line: int
+    col: int
+    rule: str
+    message: str
+
+    def __str__(self):
+        return f"{self.path}:{self.line}:{self.col}: [{self.rule}] {self.message}"
+
+
+class Lines:
+    def __init__(self, text):
+        self.starts = [0]
+        for index, char in enumerate(text):
+            if char == "\n":
+                self.starts.append(index + 1)
+
+    def locate(self, index):
+        line = bisect.bisect_right(self.starts, index) - 1
+        return line + 1, index - self.starts[line] + 1
+
+
+def repository_files(root):
+    try:
+        listing = subprocess.run(
+            ["git", "-C", str(root), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+            capture_output=True,
+            check=True,
+        ).stdout.decode()
+        names = [name for name in listing.split("\0") if name]
+    except (OSError, subprocess.CalledProcessError):
+        names = [
+            path.relative_to(root).as_posix()
+            for path in root.rglob("*")
+            if path.is_file() and ".git" not in path.relative_to(root).parts
+        ]
+    return sorted(name for name in names if (root / name).is_file())
+
+
+def chart_directories(names):
+    found = {PurePosixPath(name).parent.as_posix() for name in names if PurePosixPath(name).name == "Chart.yaml"}
+    own = [
+        directory
+        for directory in found
+        if not any(inside(directory, PurePosixPath(other, "charts").as_posix()) for other in found - {directory})
+    ]
+    return sorted(own, key=len, reverse=True)
+
+
+def inside(name, directory):
+    return directory == "." or name.startswith(directory + "/")
+
+
+def relative_to(name, directory):
+    return name if directory == "." else name[len(directory) + 1:]
+
+
+def is_vendored(name, chart_dirs):
+    return any(inside(name, PurePosixPath(chart, "charts").as_posix()) for chart in chart_dirs)
+
+
+def chart_of(name, chart_dirs):
+    return next((chart for chart in chart_dirs if inside(name, chart)), None)
+
+
+def is_template(name, chart_dirs):
+    chart = chart_of(name, chart_dirs)
+    return (
+        chart is not None
+        and relative_to(name, chart).startswith("templates/")
+        and name.endswith(TEMPLATE_SUFFIXES)
+    )
+
+
+def mask_template(text):
+    comment_offsets = []
+
+    def blank(match):
+        action = match.group(0)
+        if action[2:].lstrip("-").lstrip().startswith("/*"):
+            comment_offsets.append(match.start())
+        return "".join(char if char == "\n" else MASK for char in action)
+
+    masked_lines = []
+    for line in ACTION.sub(blank, text).split("\n"):
+        if MASK in line and not line.replace(MASK, "").strip():
+            masked_lines.append(" " * len(line))
+        else:
+            masked_lines.append(line.replace(MASK, "x"))
+    return "\n".join(masked_lines), comment_offsets
+
+
+def comment_offsets(text, tokens):
+    covered = bytearray(len(text) + 1)
+    offsets = []
+    for token in tokens:
+        start, end = token.start_mark.index, token.end_mark.index
+        covered[start:end] = b"\x01" * (end - start)
+        if isinstance(token, yaml.ScalarToken) and token.style in ("|", ">"):
+            header_end = text.find("\n", start)
+            header_comment = text.find(" #", start, len(text) if header_end == -1 else header_end)
+            if header_comment != -1:
+                offsets.append(header_comment + 1)
+    index = text.find("#")
+    while index != -1:
+        if not covered[index] and (index == 0 or text[index - 1] in " \t\n"):
+            offsets.append(index)
+            index = text.find("\n", index)
+            if index == -1:
+                break
+        index = text.find("#", index + 1)
+    return offsets
+
+
+def scan_template(masked):
+    lines = masked.split("\n")
+    while True:
+        text = "\n".join(lines)
+        try:
+            return text, list(yaml.scan(text, Loader=yaml.SafeLoader))
+        except yaml.MarkedYAMLError as error:
+            marks = [mark for mark in (error.context_mark, error.problem_mark) if mark is not None]
+            line = next((mark.line for mark in marks if mark.line < len(lines) and lines[mark.line].strip()), None)
+            if line is None:
+                raise
+            lines[line] = " " * len(lines[line])
+
+
+def unreadable(name, error):
+    mark = getattr(error, "problem_mark", None)
+    line, col = (mark.line + 1, mark.column + 1) if mark else (1, 1)
+    return Finding(name, line, col, "unreadable", f"cannot read this file as YAML: {getattr(error, 'problem', error)}.")
+
+
+def style_findings(name, text, template=False, reasons_table=False):
+    template_comments = []
+    source_lines = Lines(text)
+    try:
+        if template:
+            masked, template_comments = mask_template(text)
+            text, tokens = scan_template(masked)
+        else:
+            tokens = list(yaml.scan(text, Loader=yaml.SafeLoader))
+    except yaml.YAMLError as error:
+        yield unreadable(name, error)
+        return
+    depth = 0
+    opened_at = []
+    for position, token in enumerate(tokens):
+        line, col = token.start_mark.line + 1, token.start_mark.column + 1
+        if isinstance(token, yaml.FlowMappingStartToken):
+            if not isinstance(tokens[position + 1], yaml.FlowMappingEndToken):
+                yield Finding(
+                    name, line, col, "flow-mapping",
+                    "inline mapping. Write it in block style, one key per line. Only an empty {} may stay inline.",
+                )
+            opened_at.append(None)
+            depth += 1
+        elif isinstance(token, yaml.FlowSequenceStartToken):
+            opened_at.append((line, col) if depth == 0 else None)
+            depth += 1
+        elif isinstance(token, (yaml.FlowMappingEndToken, yaml.FlowSequenceEndToken)):
+            depth = max(depth - 1, 0)
+            opened = opened_at.pop() if opened_at else None
+            if opened and line != opened[0]:
+                yield Finding(
+                    name, opened[0], opened[1], "flow-sequence",
+                    "inline list over several lines. Keep it on one line or write it as a block list.",
+                )
+    where = (
+        "Its reason is the row of that value in the README.md values table."
+        if reasons_table
+        else "Move the reason to README.md, or drop it when the README already says it."
+    )
+    for offset in comment_offsets(text, tokens):
+        yield Finding(name, *source_lines.locate(offset), "comment", f"comment. Delete it. {where}")
+    for offset in template_comments:
+        yield Finding(name, *source_lines.locate(offset), "comment", f"template comment. Delete it. {where}")
+
+
+def ignore_file_findings(name, text):
+    for number, line in enumerate(text.split("\n"), start=1):
+        if line.startswith("#"):
+            yield Finding(
+                name, number, 1, "comment",
+                "comment. Delete it. Move the reason to README.md, or drop it when the README already says it.",
+            )
+
+
+def key_positions(text):
+    positions = {}
+
+    def walk(node, path):
+        if isinstance(node, yaml.MappingNode):
+            for key, value in node.value:
+                child = path + (str(key.value),)
+                positions[child] = (key.start_mark.line + 1, key.start_mark.column + 1)
+                walk(value, child)
+        elif isinstance(node, yaml.SequenceNode):
+            for index, item in enumerate(node.value):
+                child = path + (index,)
+                positions[child] = (item.start_mark.line + 1, item.start_mark.column + 1)
+                walk(item, child)
+
+    node = yaml.compose(text, Loader=yaml.SafeLoader)
+    if node is not None:
+        walk(node, ())
+    return positions
+
+
+def load_mapping(text):
+    data = yaml.safe_load(text)
+    return data if isinstance(data, dict) else {}
+
+
+def leaves(data, path=()):
+    if isinstance(data, dict) and data:
+        for key, value in data.items():
+            yield from leaves(value, path + (str(key),))
+    else:
+        yield path
+
+
+def format_path(path):
+    return ".".join(part if BARE_SEGMENT.fullmatch(part) else f'"{part}"' for part in path)
+
+
+def parse_path(text):
+    parts = []
+    position = 0
+    while position < len(text):
+        match = PATH_SEGMENT.match(text, position)
+        if not match:
+            return None
+        parts.append(match.group(1) if match.group(1) is not None else match.group(2))
+        position = match.end()
+        if position < len(text):
+            if text[position] != "." or position + 1 == len(text):
+                return None
+            position += 1
+    return tuple(parts) or None
+
+
+def exists(data, path):
+    for part in path:
+        if not isinstance(data, dict):
+            return False
+        keys = [key for key in data if str(key) == part]
+        if not keys:
+            return False
+        data = data[keys[0]]
+    return True
+
+
+def manifest_findings(name, documents):
+    def helm_values(node):
+        if isinstance(node, yaml.MappingNode):
+            for key, value in node.value:
+                if key.value == "helm" and isinstance(value, yaml.MappingNode):
+                    for setting, _ in value.value:
+                        if setting.value in INLINE_VALUE_KEYS:
+                            yield setting
+                yield from helm_values(value)
+        elif isinstance(node, yaml.SequenceNode):
+            for item in node.value:
+                yield from helm_values(item)
+
+    for document in documents:
+        if not isinstance(document, yaml.MappingNode):
+            continue
+        kind = next(
+            (value.value for key, value in document.value if key.value == "kind" and isinstance(value, yaml.ScalarNode)),
+            None,
+        )
+        if kind == "Secret":
+            yield Finding(
+                name, document.start_mark.line + 1, 1, "secret-manifest",
+                "Secret manifest. Create the Secret by hand, reference it by name (existingSecret, secretKeyRef) and name it and its keys in README.md.",
+            )
+        if kind in ("Application", "ApplicationSet"):
+            for setting in helm_values(document):
+                yield Finding(
+                    name, setting.start_mark.line + 1, setting.start_mark.column + 1, "inline-app-values",
+                    f"helm.{setting.value} in an Argo CD {kind}. Put the settings in the chart's values.yaml and let the Application only point at the chart.",
+                )
+
+
+def template_secret_findings(name, masked):
+    lines = Lines(masked)
+    for match in SECRET_KIND.finditer(masked):
+        line, _ = lines.locate(match.start())
+        yield Finding(
+            name, line, 1, "secret-manifest",
+            "Secret manifest. Create the Secret by hand, reference it by name (existingSecret, secretKeyRef) and name it and its keys in README.md.",
+        )
+
+
+def archive_files(data, prefix=""):
+    files = {}
+    with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+        for member in archive.getmembers():
+            if not member.isfile():
+                continue
+            path = prefix + member.name
+            base = PurePosixPath(path).name
+            if base in ("Chart.yaml", "values.yaml"):
+                files[path] = archive.extractfile(member).read()
+            elif base.endswith(".tgz") and PurePosixPath(path).parent.name == "charts":
+                nested = archive.extractfile(member).read()
+                files.update(archive_files(nested, PurePosixPath(path).parent.as_posix() + "/"))
+    return files
+
+
+def directory_files(directory, prefix):
+    files = {}
+    for path in directory.rglob("*"):
+        if path.is_file() and path.name in ("Chart.yaml", "values.yaml"):
+            files[prefix + path.relative_to(directory).as_posix()] = path.read_bytes()
+    return files
+
+
+def merge(base, override):
+    merged = dict(base)
+    for key, value in override.items():
+        if isinstance(value, dict) and isinstance(merged.get(key), dict):
+            merged[key] = merge(merged[key], value)
+        else:
+            merged[key] = value
+    return merged
+
+
+def effective_defaults(files, prefix):
+    chart = load_mapping(files.get(prefix + "Chart.yaml", b""))
+    values = load_mapping(files.get(prefix + "values.yaml", b""))
+    for dependency in chart.get("dependencies") or []:
+        sub_prefix = f"{prefix}charts/{dependency.get('name')}/"
+        if sub_prefix + "Chart.yaml" not in files:
+            continue
+        key = dependency.get("alias") or dependency.get("name")
+        own = values.get(key) if isinstance(values.get(key), dict) else {}
+        values[key] = merge(effective_defaults(files, sub_prefix), own)
+    return values
+
+
+def local_chart(root, chart_dir, dependency):
+    repository = str(dependency.get("repository") or "")
+    if not repository.startswith("file://"):
+        return None
+    directory = (root / chart_dir / repository[len("file://"):]).resolve()
+    return directory if (directory / "Chart.yaml").is_file() else None
+
+
+def dependency_defaults(root, chart_dir, dependency):
+    name = str(dependency.get("name"))
+    charts = root / chart_dir / "charts"
+    archive = charts / f"{name}-{dependency.get('version')}.tgz"
+    local = local_chart(root, chart_dir, dependency)
+    if archive.is_file():
+        files = archive_files(archive.read_bytes())
+    elif (charts / name / "Chart.yaml").is_file():
+        files = directory_files(charts / name, name + "/")
+    elif local is not None:
+        files = directory_files(local, name + "/")
+    else:
+        return None
+    return effective_defaults(files, name + "/")
+
+
+def same(mine, default):
+    return json.dumps(mine, sort_keys=True, default=str) == json.dumps(default, sort_keys=True, default=str)
+
+
+def repeated(mine, default, path=()):
+    if isinstance(mine, dict) and isinstance(default, dict):
+        if not mine:
+            yield path
+        for key, value in mine.items():
+            if key in default:
+                yield from repeated(value, default[key], path + (str(key),))
+    elif same(mine, default):
+        yield path
+
+
+def template_texts(root, chart_dir, names, seen=None):
+    seen = seen if seen is not None else set()
+    if chart_dir in seen:
+        return
+    seen.add(chart_dir)
+    for name in names:
+        if inside(name, chart_dir) and relative_to(name, chart_dir).startswith("templates/"):
+            yield (root / name).read_text(encoding="utf-8", errors="replace")
+    chart = load_mapping((root / chart_dir / "Chart.yaml").read_text(encoding="utf-8"))
+    for dependency in chart.get("dependencies") or []:
+        local = local_chart(root, chart_dir, dependency)
+        if local is None:
+            continue
+        try:
+            local_dir = local.relative_to(root.resolve()).as_posix()
+        except ValueError:
+            continue
+        if load_mapping((local / "Chart.yaml").read_text(encoding="utf-8")).get("type") == "library":
+            yield from template_texts(root, local_dir, names, seen)
+
+
+def keys_read_by_templates(texts):
+    keys = set()
+    for text in texts:
+        keys.update(VALUES_INDEX.findall(text))
+        remainder = VALUES_INDEX.sub("", text)
+        keys.update(VALUES_FIELD.findall(remainder))
+        if VALUES_WHOLE.search(remainder):
+            return None
+    return keys
+
+
+def readme_tables(text):
+    tables = {}
+    lines = text.split("\n")
+    fenced = False
+    index = 0
+    while index < len(lines):
+        stripped = lines[index].strip()
+        if stripped.startswith("```") or stripped.startswith("~~~"):
+            fenced = not fenced
+        if fenced or not stripped.startswith("|"):
+            index += 1
+            continue
+        rows = []
+        while index < len(lines) and lines[index].strip().startswith("|"):
+            cells = [cell.strip() for cell in re.split(r"(?<!\\)\|", lines[index].strip().strip("|"))]
+            rows.append((index + 1, cells))
+            index += 1
+        header = CODE_CELL.fullmatch(rows[0][1][0])
+        if header:
+            tables.setdefault(header.group(1), []).extend(rows[2:])
+    return tables
+
+
+def chart_findings(root, chart_dir, require_dependencies, notes):
+    chart_name = PurePosixPath(chart_dir, "Chart.yaml").as_posix()
+    chart_text = (root / chart_name).read_text(encoding="utf-8")
+    findings = []
+    defaults = {}
+    try:
+        chart = load_mapping(chart_text)
+        positions = key_positions(chart_text)
+    except yaml.YAMLError:
+        return findings, {}, defaults
+    for index, dependency in enumerate(chart.get("dependencies") or []):
+        if not isinstance(dependency, dict):
+            continue
+        name = dependency.get("name")
+        version = str(dependency.get("version"))
+        line, col = positions.get(("dependencies", index, "version"), positions.get(("dependencies", index), (1, 1)))
+        if not EXACT_VERSION.fullmatch(version):
+            findings.append(Finding(
+                chart_name, line, col, "dependency-pin",
+                f'dependency "{name}" has version "{version}". Pin one exact version, for example 1.2.3.',
+            ))
+        try:
+            found = dependency_defaults(root, chart_dir, dependency)
+        except (yaml.YAMLError, tarfile.TarError, OSError) as error:
+            findings.append(Finding(
+                chart_name, line, col, "unreadable", f'cannot read the chart of dependency "{name}": {error}.',
+            ))
+            continue
+        if found is None:
+            message = (
+                f'the archive of dependency "{name}" {version} is missing, so its defaults cannot be compared. '
+                f"Run: helm dependency build {chart_dir}"
+            )
+            if require_dependencies:
+                findings.append(Finding(chart_name, line, col, "missing-dependency", message))
+            else:
+                notes.append(f"{chart_name}: {message}")
+        defaults[dependency.get("alias") or name] = (name, version, found)
+    return findings, chart, defaults
+
+
+def values_findings(root, name, chart_dir, defaults, names, tables):
+    text = (root / name).read_text(encoding="utf-8")
+    try:
+        values = load_mapping(text)
+        positions = key_positions(text)
+    except yaml.YAMLError:
+        return
+
+    def at(path):
+        return positions.get(path, (1, 1))
+
+    for key, (dependency, version, default) in defaults.items():
+        mine = values.get(key)
+        if default is None or not isinstance(mine, dict):
+            continue
+        for path in repeated(mine, default, (key,)):
+            if path == (key,):
+                continue
+            yield Finding(
+                name, *at(path), "repeats-default",
+                f"`{format_path(path)}` repeats the default of {dependency} {version}. Delete it: only values that differ from the chart are set.",
+            )
+
+    read = keys_read_by_templates(template_texts(root, chart_dir, names))
+    if read is not None:
+        known = set(defaults) | set(HELM_RESERVED_KEYS) | read
+        for key in values:
+            if str(key) not in known:
+                dependency_keys = ", ".join(sorted(defaults)) or "none"
+                yield Finding(
+                    name, *at((str(key),)), "unused-key",
+                    f"top-level key `{key}` is read by no chart: it is not a dependency ({dependency_keys}) and no template uses .Values.{key}. Put the settings under the key of the chart that reads them.",
+                )
+
+    set_paths = [path for path in leaves(values) if path]
+    if not set_paths:
+        return
+    if name not in tables:
+        yield Finding(
+            name, 1, 1, "unexplained-value",
+            f"README.md has no table for this file. Add a table whose header row is | `{name}` | Why it is set | with one row per value.",
+        )
+        return
+    explained = []
+    for line, cells in tables[name]:
+        cell = CODE_CELL.fullmatch(cells[0]) if cells else None
+        path = parse_path(cell.group(1)) if cell else None
+        if path is None:
+            yield Finding(
+                "README.md", line, 1, "table-row",
+                f"the first cell of a row in the `{name}` table must be one value path in backticks, for example `{format_path(set_paths[0])}`.",
+            )
+            continue
+        if not exists(values, path):
+            yield Finding(
+                "README.md", line, 1, "table-row",
+                f"row `{format_path(path)}` matches no value in {name}. Fix the path or delete the row.",
+            )
+            continue
+        if len(path) == 1 and path[0] in defaults:
+            yield Finding(
+                "README.md", line, 1, "table-row",
+                f"row `{format_path(path)}` covers a whole dependency. Explain the values under it, one row per setting.",
+            )
+            continue
+        if len(cells) < 2 or not cells[1]:
+            yield Finding(
+                "README.md", line, 1, "table-row",
+                f"row `{format_path(path)}` does not say why the value is set. Fill in the second cell.",
+            )
+        explained.append(path)
+    for path in set_paths:
+        if not any(path[: len(row)] == row for row in explained):
+            yield Finding(
+                name, *at(path), "unexplained-value",
+                f"`{format_path(path)}` has no row in the `{name}` table in README.md. Add a row that says why it is set, or delete the value.",
+            )
+
+
+def values_files(names, chart_dirs):
+    associated = {}
+    for name in names:
+        path = PurePosixPath(name)
+        if path.name != "values.yaml":
+            continue
+        parent = path.parent.as_posix()
+        if parent in chart_dirs:
+            associated[name] = parent
+            continue
+        namesakes = [chart for chart in chart_dirs if PurePosixPath(chart).name == path.parent.name]
+        if len(namesakes) == 1:
+            associated[name] = namesakes[0]
+    return associated
+
+
+def check(root, require_dependencies=False):
+    root = Path(root)
+    notes = []
+    findings = []
+    all_names = repository_files(root)
+    chart_dirs = chart_directories(all_names)
+    names = [name for name in all_names if not is_vendored(name, chart_dirs)]
+    values_of = values_files(names, chart_dirs)
+
+    for name in names:
+        base = PurePosixPath(name).name
+        if base in IGNORE_FILES:
+            findings.extend(ignore_file_findings(name, (root / name).read_text(encoding="utf-8", errors="replace")))
+        elif is_template(name, chart_dirs):
+            text = (root / name).read_text(encoding="utf-8", errors="replace")
+            findings.extend(style_findings(name, text, template=True))
+            findings.extend(template_secret_findings(name, mask_template(text)[0]))
+        elif name.endswith(YAML_SUFFIXES):
+            text = (root / name).read_text(encoding="utf-8", errors="replace")
+            try:
+                documents = list(yaml.compose_all(text, Loader=yaml.SafeLoader))
+            except yaml.YAMLError as error:
+                findings.append(unreadable(name, error))
+                continue
+            findings.extend(style_findings(name, text, reasons_table=name in values_of))
+            findings.extend(manifest_findings(name, documents))
+
+    readme = root / "README.md"
+    tables = readme_tables(readme.read_text(encoding="utf-8")) if readme.is_file() else {}
+    charts = {}
+    for chart_dir in chart_dirs:
+        chart_issues, chart, defaults = chart_findings(root, chart_dir, require_dependencies, notes)
+        findings.extend(chart_issues)
+        charts[chart_dir] = (chart, defaults)
+    for name, chart_dir in sorted(values_of.items()):
+        chart, defaults = charts[chart_dir]
+        if chart.get("type") == "library":
+            continue
+        findings.extend(values_findings(root, name, chart_dir, defaults, names, tables))
+    return sorted(set(findings)), notes
+
+
+def annotation(finding):
+    def escape(text, properties=False):
+        text = text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+        return text.replace(":", "%3A").replace(",", "%2C") if properties else text
+
+    return (
+        f"::error file={escape(finding.path, True)},line={finding.line},col={finding.col},"
+        f"title={escape(finding.rule, True)}::{escape(finding.message)}"
+    )
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        description="Checks the rules of this repository that a program can decide. Every finding says what to change."
+    )
+    parser.add_argument("root", nargs="?", default=".", help="repository to check (default: current directory)")
+    parser.add_argument(
+        "--require-dependencies",
+        action="store_true",
+        help="fail when a dependency archive is missing instead of skipping the comparison with its defaults",
+    )
+    parser.add_argument("--list", action="store_true", help="list the rules and exit")
+    arguments = parser.parse_args(argv)
+    if arguments.list:
+        for rule, summary in RULES.items():
+            print(f"{rule}: {summary}")
+        return 0
+    findings, notes = check(arguments.root, arguments.require_dependencies)
+    for note in notes:
+        print(f"skipped: {note}", file=sys.stderr)
+    for finding in findings:
+        print(finding)
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            print(annotation(finding))
+    if findings:
+        print(f"{len(findings)} finding(s). Each line above says what to change.", file=sys.stderr)
+        return 1
+    print("rules: no findings")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,4 +1,3 @@
-# Argo CD manages its own Helm release from the wrapper chart in argocd/.
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
@@ -20,4 +19,4 @@ spec:
       prune: true
       selfHeal: true
     syncOptions:
-      - ServerSideApply=true   # Argo CD's CRDs are too large for client-side apply
+      - ServerSideApply=true

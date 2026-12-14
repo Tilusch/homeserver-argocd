@@ -1,5 +1,3 @@
-# One Application per folder in homeserver-games/games/ (chart in charts/<game>/, settings in games/<game>/values.yaml).
-# Adding a folder adds a game. Removing one deletes its Application but keeps its resources (no finalizer)
 apiVersion: argoproj.io/v1alpha1
 kind: ApplicationSet
 metadata:

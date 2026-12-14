@@ -11,8 +11,12 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: azure/setup-helm@v4
-      - name: Add chart repositories
-        # `helm dependency build` only downloads from repos known to Helm; add every repo listed in Chart.yaml
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - name: Install what the rule checker needs
+        run: pip install -r rules/requirements.txt
+      - name: Add the chart repositories from Chart.yaml, because helm dependency build only downloads from repositories Helm knows
         run: |
           i=0
           for url in $(yq -r '.dependencies[].repository' ./argocd/Chart.yaml | sort -u); do
@@ -20,5 +24,11 @@ jobs:
           done
       - name: Build chart dependencies
         run: helm dependency build ./argocd
+      - name: Lint chart
+        run: helm lint ./argocd
       - name: Render chart
         run: helm template argocd ./argocd -n argocd > /dev/null
+      - name: Test the rule checker
+        run: python3 -B -m unittest discover -s rules -v
+      - name: Check the rules
+        run: python3 -B rules/check.py --require-dependencies

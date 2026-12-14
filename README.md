@@ -14,11 +14,70 @@ apps/
 argocd/              # wrapper chart around the upstream argo-cd chart
   Chart.yaml         # pins argo-cd chart version (dependency)
   values.yaml        # values under `argo-cd:` (non-HA, Traefik ingress, Let's Encrypt cert)
+rules/
+  check.py           # checks the rules a program can decide, see Rules
+  test_check.py      # the tests of check.py
+  requirements.txt   # what check.py needs (PyYAML)
+.github/workflows/helm-template.yaml   # CI: lints and renders the chart, runs the rule check
 ```
 
 Each component is a **wrapper Helm chart**. A `Chart.yaml` lists the upstream chart as a dependency, upstream values sit under its key in `values.yaml`, and extra manifests go in `templates/`. Each Application is a single Git source.
 
 To add an app, put a new `Application` manifest in `apps/`, then commit and push. The root app picks it up.
+
+## Applications
+
+Every Application syncs by itself, with `prune` and `selfHeal`. Each one except `root` and `argocd` creates its own namespace (`CreateNamespace=true`).
+
+`games.yaml` is an ApplicationSet. It creates one Application per folder in `games/` of [homeserver-games](https://github.com/Tilusch/homeserver-games), rendered from the chart in `charts/<game>/` with the settings in `games/<game>/values.yaml`. Adding a folder adds a game.
+
+Some Applications carry a setting of their own:
+
+| Application | Setting | Why |
+|---|---|---|
+| `argocd` | `ServerSideApply=true` | Argo CD's CRDs are too large for client-side apply. |
+| `monitoring` | `ServerSideApply=true` | The Prometheus Operator CRDs are too big for client-side apply. |
+| `cert-manager` | `SkipDryRunOnMissingResource=true` | The ClusterIssuer CRD doesn't exist until the chart is applied. |
+| `games` | `preserveResourcesOnDeletion: true`, no finalizer | Removing a game's folder deletes its Application but keeps its resources. |
+
+## Values
+
+`argocd/values.yaml` only sets what differs from the defaults of the argo-cd chart. Each value has a row here that says why it is set:
+
+| `argocd/values.yaml` | Why it is set |
+|---|---|
+| `argo-cd.global.domain` | The hostname Argo CD is served at. The chart uses it for the ingress host and for Argo CD's own URL. |
+| `argo-cd.configs.params."server.insecure"` | Traefik terminates TLS, so argocd-server serves plain HTTP behind it. |
+| `argo-cd.configs.cm."application.resourceTrackingMethod"` | Tracks which resources belong to an Application by annotation, not by label. Argo CD 3 does this by default, so the line only pins it. |
+| `argo-cd.configs.cm."oidc.config"` | Sign-in goes through the standalone Dex at `https://dex.tilheini.ch`, as client `argocd`. The client secret comes from the `argocd-oidc` Secret, key `clientSecret`, see [GitHub login (Dex)](#github-login-dex). |
+| `argo-cd.configs.rbac.scopes` | Argo CD requests no `groups` scope from Dex, so permissions are matched on the `email` claim, not on the chart's default `groups`. |
+| `argo-cd.configs.rbac."policy.csv"` | Gives the listed email address `role:admin`. Everyone else who signs in has no permissions. |
+| `argo-cd.server.ingress` | Serves the UI at the domain through Traefik, with a Let's Encrypt certificate from the `letsencrypt-prod` ClusterIssuer. |
+| `argo-cd.dex.enabled` | The bundled Dex is off: Argo CD logs in through the standalone Dex (see `oidc.config`). |
+
+Nothing is set for high availability. The chart's defaults already run one replica of each component, without redis-ha and without autoscaling.
+
+## Rules
+
+`AGENTS.md` holds the rules that need judgment. The rules a program can decide are in `rules/check.py`. It reads the YAML files, the Helm templates, the ignore files and the table above, and each finding names the file, the line and what to change. CI runs it on every pull request.
+
+```bash
+pip install -r rules/requirements.txt
+```
+```bash
+helm dependency build argocd
+```
+```bash
+python3 rules/check.py
+```
+
+The check compares `argocd/values.yaml` with the defaults of the chart that `helm dependency build` downloads into `argocd/charts/`. Without that download it skips the comparison and says so. CI adds `--require-dependencies`, which makes a missing download a failure.
+
+To see the rules, run `python3 rules/check.py --list`. A new rule goes into `rules/check.py` with a test in `rules/test_check.py` and a line in `AGENTS.md`. Run the tests with:
+
+```bash
+python3 -m unittest discover -s rules
+```
 
 ## Bootstrap (one time)
 
@@ -108,4 +167,10 @@ Bump the dependency `version` in the component's `Chart.yaml`, run `helm depende
 
 ```bash
 helm template argocd ./argocd -n argocd
+```
+
+Each version of the argo-cd chart ships one version of Argo CD, its `appVersion`:
+
+```bash
+helm show chart argo-cd --repo https://argoproj.github.io/argo-helm --version <chart version>
 ```

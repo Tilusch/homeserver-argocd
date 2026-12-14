@@ -14,7 +14,7 @@
 - `table-row`: Every row of a README.md values table names one value that exists and says why.
 - `inline-app-values`: An Argo CD Application carries no Helm values.
 - `secret-manifest`: No Secret manifests in Git.
-- `resource-limits`: Workloads get resource requests and no limits.
+- `resource-limits`: No CPU limits. A memory limit has its own README.md row that says why.
 - `agents-file`: AGENTS.md is the copy from the repository that holds the checker.
 
 A correction I make twice becomes a check in `rules/check.py`, with a test in `rules/test_check.py` and a line in this list. It does not become a longer rule below.
@@ -26,6 +26,7 @@ A correction I make twice becomes a check in `rules/check.py`, with a test in `r
 - Shared logic for several similar charts goes into a library chart. Files that belong to one app stay in that app's chart.
 - Generate ConfigMaps from the chart's files/ folder instead of pasting file content into templates or values.
 - Size a resource request so that it reserves what the component needs at least.
+- A memory limit is the exception. Set one only where a runtime sizes itself from the limit or a server is known to balloon.
 
 ## Secrets
 
@@ -48,6 +49,7 @@ A correction I make twice becomes a check in `rules/check.py`, with a test in `r
 
 ## Delivery
 
+- Before changing anything, say how the change will be verified and what the rendered diff should show: no difference, or which objects change. Afterwards compare that with what CI reports.
 - Deliver changes as a pull request on a fresh branch off main.
 - Never push to main, never merge, never deploy. I review and merge myself.
 - Before opening the pull request, run helm dependency build, helm lint, helm template and the rule check, and say what was run.

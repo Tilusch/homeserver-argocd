@@ -474,18 +474,38 @@ class Manifests(RepositoryTest):
 
 class ResourceLimits(RepositoryTest):
     CHART = "apiVersion: v2\nname: own\nversion: 0.1.0\n"
+    VALUES = "upstream:\n  resources:\n    requests:\n      memory: 64Mi\n    limits:\n      memory: 128Mi\n"
 
-    def test_limit_in_a_values_file_is_reported_at_its_line(self):
-        values = "upstream:\n  resources:\n    requests:\n      memory: 64Mi\n    limits:\n      memory: 128Mi\n"
-        self.assertEqual(self.found(self.wrapper(values), "resource-limits"), [("values.yaml", 5)])
+    def limits(self, values, *rows):
+        return self.found(self.wrapper(values, table("values.yaml", *rows)), "resource-limits")
 
-    def test_limit_of_a_nested_component_is_reported(self):
+    def test_memory_limit_with_its_own_row_is_accepted(self):
+        rows = (
+            ("upstream.resources.requests", "Reserves what it needs at least."),
+            ("upstream.resources.limits.memory", "The runtime sizes its heap from the limit."),
+        )
+        findings, _ = check.check(self.repository(self.wrapper(self.VALUES, table("values.yaml", *rows))))
+        self.assertEqual(findings, [])
+
+    def test_memory_limit_that_only_a_broader_row_covers_is_reported_at_its_line(self):
+        self.assertEqual(self.limits(self.VALUES, ("upstream.resources", "Sized for the node.")), [("values.yaml", 6)])
+        self.assertEqual(self.limits(self.VALUES, ("upstream.resources.limits", "Capped.")), [("values.yaml", 6)])
+
+    def test_memory_limit_whose_row_starts_with_a_question_mark_is_reported(self):
+        rows = (("upstream.resources.requests", "Needed."), ("upstream.resources.limits.memory", "? A cap."))
+        self.assertEqual(self.limits(self.VALUES, *rows), [("values.yaml", 6)])
+
+    def test_memory_limit_without_any_table_is_reported(self):
+        self.assertEqual(self.found(self.wrapper(self.VALUES), "resource-limits"), [("values.yaml", 6)])
+
+    def test_cpu_limit_is_reported_even_with_its_own_row(self):
         values = "upstream:\n  webhook:\n    resources:\n      limits:\n        cpu: 100m\n"
-        self.assertEqual(self.found(self.wrapper(values), "resource-limits"), [("values.yaml", 4)])
+        rows = (("upstream.webhook.resources.limits.cpu", "Keeps it from hogging the node."),)
+        self.assertEqual(self.limits(values, *rows), [("values.yaml", 5)])
 
     def test_requests_alone_are_accepted(self):
         values = "upstream:\n  resources:\n    requests:\n      cpu: 10m\n      memory: 32Mi\n"
-        self.assertEqual(self.found(self.wrapper(values), "resource-limits"), [])
+        self.assertEqual(self.limits(values, ("upstream.resources", "Reserves what it needs at least.")), [])
 
     def test_storage_request_and_rbac_resources_are_not_limits(self):
         values = (
@@ -498,7 +518,11 @@ class ResourceLimits(RepositoryTest):
             "    - resources: [pods, limits]\n"
             "      verbs: [get]\n"
         )
-        self.assertEqual(self.found(self.wrapper(values), "resource-limits"), [])
+        self.assertEqual(self.limits(values), [])
+
+    def test_limit_inside_a_list_cannot_have_a_row_and_is_reported(self):
+        values = "upstream:\n  sidecars:\n    - name: proxy\n      resources:\n        limits:\n          memory: 64Mi\n"
+        self.assertEqual(self.limits(values, ("upstream.sidecars", "One proxy.")), [("values.yaml", 6)])
 
     def test_limit_written_in_a_template_is_reported(self):
         template = (

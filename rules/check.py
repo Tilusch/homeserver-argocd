@@ -24,7 +24,7 @@ RULES = {
     "table-row": "Every row of a README.md values table names one value that exists and says why.",
     "inline-app-values": "An Argo CD Application carries no Helm values.",
     "secret-manifest": "No Secret manifests in Git.",
-    "resource-limits": "Workloads get resource requests and no limits.",
+    "resource-limits": "No CPU limits. A memory limit has its own README.md row that says why.",
     "agents-file": "AGENTS.md is the copy from the repository that holds the checker.",
 }
 
@@ -39,7 +39,7 @@ EXACT_VERSION = re.compile(
 ACTION = re.compile(r"\{\{.*?\}\}", re.S)
 RESOURCES_KEY = re.compile(r"^( *)(?:- )?resources:[ \t]*$")
 LIMITS_KEY = re.compile(r"^ *limits:")
-LIMITS_MESSAGE = "resource limit. Delete `limits` and keep `requests`: a request reserves what the component needs at least, and no workload gets a limit."
+LIMITS_MESSAGE = "resource limit outside a values file. Set resources through a values file: there a memory limit can have its own README.md row that says why. A CPU limit is never set."
 SECRET_KIND = re.compile(r"(?m)^kind:[ \t]*[\"']?Secret[\"']?[ \t]*$")
 VALUES_INDEX = re.compile(r'index\s+\$?(?:\.\w+)*\.Values\s+"([^"]+)"')
 VALUES_FIELD = re.compile(r"\.Values\.([A-Za-z_]\w*)")
@@ -357,6 +357,19 @@ def limit_findings(name, documents):
             yield Finding(name, key.start_mark.line + 1, key.start_mark.column + 1, "resource-limits", LIMITS_MESSAGE)
 
 
+def limit_paths(data, path=()):
+    if isinstance(data, dict):
+        for key, value in data.items():
+            child = path + (str(key),)
+            if str(key) == "resources" and isinstance(value, dict) and isinstance(value.get("limits"), dict):
+                for resource in value["limits"]:
+                    yield child + ("limits", str(resource))
+            yield from limit_paths(value, child)
+    elif isinstance(data, list):
+        for index, item in enumerate(data):
+            yield from limit_paths(item, path + (index,))
+
+
 def template_limit_findings(name, masked):
     lines = masked.split("\n")
     for number, line in enumerate(lines):
@@ -604,15 +617,16 @@ def values_findings(root, name, chart_dir, defaults, names, tables, notes):
     set_paths = [path for path in leaves(values) if path]
     if not set_paths:
         return
-    if name not in tables:
+    rows = tables.get(name)
+    if rows is None:
         yield Finding(
             name, 1, 1, "unexplained-value",
             f"README.md has no table for this file. Add a table whose header row is | `{name}` | Why it is set | with one row per value.",
         )
-        return
     explained = []
     unanswered = []
-    for line, cells in tables[name]:
+    reasoned = set()
+    for line, cells in rows or []:
         cell = CODE_CELL.fullmatch(cells[0]) if cells else None
         path = parse_path(cell.group(1)) if cell else None
         if path is None:
@@ -640,12 +654,28 @@ def values_findings(root, name, chart_dir, defaults, names, tables, notes):
             )
         elif cells[1].startswith("?"):
             unanswered.append(format_path(path))
+        else:
+            reasoned.add(path)
         explained.append(path)
     if unanswered:
         notes.append(
             f"README.md: {len(unanswered)} row(s) of the `{name}` table start with ?, so nothing says yet why these values are set: "
             + ", ".join(unanswered)
         )
+    for path in limit_paths(values):
+        shown = format_path(path) if all(isinstance(part, str) for part in path) else ".".join(map(str, path))
+        if path[-1] == "cpu":
+            yield Finding(
+                name, *at(path), "resource-limits",
+                f"`{shown}` is a CPU limit. Delete it: no workload gets a CPU limit. The request reserves what the component needs at least.",
+            )
+        elif path not in reasoned:
+            yield Finding(
+                name, *at(path), "resource-limits",
+                f"`{shown}` has no row of its own that says why. A limit is the exception: add a row for exactly this path to the `{name}` table in README.md with the reason (a row that starts with ? does not count), or delete the limit.",
+            )
+    if rows is None:
+        return
     for path in set_paths:
         if not any(path[: len(row)] == row for row in explained):
             yield Finding(
@@ -727,7 +757,8 @@ def check(root, require_dependencies=False, canonical_agents=None):
                 continue
             findings.extend(style_findings(name, text, reasons_table=name in values_of))
             findings.extend(manifest_findings(name, documents))
-            findings.extend(limit_findings(name, documents))
+            if name not in values_of:
+                findings.extend(limit_findings(name, documents))
 
     readme = root / "README.md"
     tables = readme_tables(readme.read_text(encoding="utf-8")) if readme.is_file() else {}

@@ -17,6 +17,8 @@
 - `resource-limits`: No CPU limits. A memory limit has its own README.md row that says why.
 - `agents-file`: AGENTS.md is the copy from the repository that holds the checker.
 
+CI runs two more verifications on every pull request: it scans the Git history for secrets, and it validates the rendered manifests against the schemas of Kubernetes and of the CRDs. Both fail the run and say what to do.
+
 A correction I make twice becomes a check in `rules/check.py`, with a test in `rules/test_check.py` and a line in this list. It does not become a longer rule below.
 
 ## Structure

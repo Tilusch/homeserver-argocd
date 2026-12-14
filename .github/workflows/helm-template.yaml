@@ -28,7 +28,7 @@ jobs:
         with:
           render: |
             helm dependency build ./argocd > /dev/null
-            helm template argocd ./argocd -n argocd
+            helm template argocd ./argocd -n argocd --include-crds
             for f in apps/*.yaml; do echo ---; cat "$f"; echo; done
       - name: Test the rule checker
         run: python3 -B -m unittest discover -s rules -v

@@ -16,11 +16,14 @@ argocd/              # wrapper chart around the upstream argo-cd chart
   values.yaml        # values under `argo-cd:` (non-HA, Traefik ingress, Let's Encrypt cert)
 rules/
   check.py           # checks the rules a program can decide, see Rules
+  secrets.sh         # scans the Git history for secrets (gitleaks), with secret_report.py
+  verify.sh          # renders the manifests, validates them (kubeconform), compares them with the base
+  schema_check.py    # turns the rendered CRDs into schemas and reports what kubeconform found
   render_diff.py     # compares the rendered manifests of a pull request with its base
-  render-diff.sh     # renders both sides in CI and calls render_diff.py
-  test_*.py          # the tests of check.py and render_diff.py
-  requirements.txt   # what the two programs need (PyYAML)
-  action.yml         # lets the workflows of every homeserver repo run them
+  tools.sh           # the pinned versions of gitleaks and kubeconform
+  test_*.py          # the tests of the Python programs
+  requirements.txt   # what the Python programs need (PyYAML)
+  action.yml         # lets the workflows of every homeserver repo run all of it
 .github/workflows/helm-template.yaml   # CI: lints and renders the chart, runs the rule check
 ```
 
@@ -87,9 +90,24 @@ python3 -m unittest discover -s rules
 
 CI (`.github/workflows/helm-template.yaml`) runs the check and its tests on every pull request, after it has linted and rendered the chart. It first adds every chart repository from `Chart.yaml`, because `helm dependency build` only downloads from repositories that Helm knows. In CI a missing download is a failure, not a skip.
 
-On a pull request, CI also renders the manifests twice, from the pull request and from its base, and writes what differs into the summary of the run: which objects are added, removed or changed, with a diff of each changed one. Comments and the order of keys are not compared. This is evidence to read before merging. It never fails the run.
+CI runs three more verifications. Each one reports in the summary of the run and as an annotation.
 
-The other homeserver repos run the same two programs. `rules/action.yml` makes them one step in their workflows, pinned to one commit of this repo. `render` holds the commands that print that repo's manifests:
+- **Secrets:** gitleaks scans the whole Git history. A finding fails the run. If it is real, replace the secret. If it is not one, the message names the line to add to `.gitleaksignore`.
+- **Schemas:** kubeconform validates every rendered object in strict mode, so a field that does not exist fails the run. The schemas of Kubernetes come from kubeconform. The schemas of custom resources are taken from the CRDs in the rendered manifests, so they match the installed version. For a kind whose CRD is not rendered here, the public CRDs catalog is the fallback. An object with no schema anywhere is a warning.
+- **Rendered diff:** on a pull request, the manifests are rendered twice, from the pull request and from its base. The summary lists which objects are added, removed or changed, with a diff of each changed one. Comments and the order of keys are not compared. This is evidence to read before merging, and it never fails the run.
+
+With `helm`, `kubeconform` and `gitleaks` installed, the same two scripts run locally:
+
+```bash
+bash rules/secrets.sh
+```
+```bash
+RENDER='helm template argocd ./argocd -n argocd --include-crds' bash rules/verify.sh
+```
+
+CI downloads gitleaks and kubeconform in the versions that `rules/tools.sh` pins. Renovate does not track those two yet.
+
+The other homeserver repos run the same checks. `rules/action.yml` makes them one step in their workflows, pinned to one commit of this repo. `render` holds the commands that print that repo's manifests:
 
 ```yaml
 - uses: Tilusch/homeserver-argocd/rules@<commit>

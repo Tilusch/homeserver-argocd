@@ -369,6 +369,18 @@ class ReadmeTable(RepositoryTest):
         readme = table("values.yaml", ("upstream.replicas", ""), ("upstream.ingress", "Served by Traefik."))
         self.assertEqual(self.found(self.wrapper(self.VALUES, readme), "table-row"), [("README.md", 3)])
 
+    def test_row_that_starts_with_a_question_mark_passes_and_is_noted(self):
+        readme = table(
+            "values.yaml",
+            ("upstream.replicas", "? Two replicas. Nothing says why."),
+            ("upstream.ingress", "Served by Traefik."),
+        )
+        findings, notes = check.check(self.repository(self.wrapper(self.VALUES, readme)))
+        self.assertEqual(findings, [])
+        self.assertEqual(len(notes), 1)
+        self.assertIn("upstream.replicas", notes[0])
+        self.assertNotIn("upstream.ingress", notes[0])
+
     def test_row_for_the_whole_dependency_is_reported(self):
         readme = table("values.yaml", ("upstream", "Everything."))
         self.assertEqual(self.found(self.wrapper(self.VALUES, readme), "table-row"), [("README.md", 3)])

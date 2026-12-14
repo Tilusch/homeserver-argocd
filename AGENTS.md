@@ -41,6 +41,7 @@ A correction I make twice becomes a check in `rules/check.py`, with a test in `r
 
 - The README covers first install and configuration: what is needed, the steps in order, and which Secrets to create.
 - The README says why each value is set, in the row of that value, so that I can defend every line.
+- Never invent a reason. When nothing says why a value is set, start its row with `?` and say what the value does. The check passes and reports the row, and I fill in the reason.
 - One-time migration steps and development history do not go in the README. Report them back to me separately.
 
 ## Delivery

@@ -16,9 +16,11 @@ argocd/              # wrapper chart around the upstream argo-cd chart
   values.yaml        # values under `argo-cd:` (non-HA, Traefik ingress, Let's Encrypt cert)
 rules/
   check.py           # checks the rules a program can decide, see Rules
-  test_check.py      # the tests of check.py
-  requirements.txt   # what check.py needs (PyYAML)
-  action.yml         # lets the workflows of the other homeserver repos run check.py
+  render_diff.py     # compares the rendered manifests of a pull request with its base
+  render-diff.sh     # renders both sides in CI and calls render_diff.py
+  test_*.py          # the tests of check.py and render_diff.py
+  requirements.txt   # what the two programs need (PyYAML)
+  action.yml         # lets the workflows of every homeserver repo run them
 .github/workflows/helm-template.yaml   # CI: lints and renders the chart, runs the rule check
 ```
 
@@ -50,12 +52,14 @@ Some Applications carry a setting of their own:
 |---|---|
 | `argo-cd.global.domain` | The hostname Argo CD is served at. The chart uses it for the ingress host and for Argo CD's own URL. |
 | `argo-cd.configs.params."server.insecure"` | Traefik terminates TLS, so argocd-server serves plain HTTP behind it. |
-| `argo-cd.configs.cm."application.resourceTrackingMethod"` | Tracks which resources belong to an Application by annotation, not by label. Argo CD 3 does this by default, so the line only pins it. |
+| `argo-cd.configs.cm."application.resourceTrackingMethod"` | ? Tracks which resources belong to an Application by annotation, not by label. Argo CD 3 does this by default, so the line only pins it. |
 | `argo-cd.configs.cm."oidc.config"` | Sign-in goes through the standalone Dex at `https://dex.tilheini.ch`, as client `argocd`. The client secret comes from the `argocd-oidc` Secret, key `clientSecret`, see [GitHub login (Dex)](#github-login-dex). |
 | `argo-cd.configs.rbac.scopes` | Argo CD requests no `groups` scope from Dex, so permissions are matched on the `email` claim, not on the chart's default `groups`. |
 | `argo-cd.configs.rbac."policy.csv"` | Gives the listed email address `role:admin`. Everyone else who signs in has no permissions. |
 | `argo-cd.server.ingress` | Serves the UI at the domain through Traefik, with a Let's Encrypt certificate from the `letsencrypt-prod` ClusterIssuer. |
 | `argo-cd.dex.enabled` | The bundled Dex is off: Argo CD logs in through the standalone Dex (see `oidc.config`). |
+
+A row that starts with `?` says what the value does, because nothing records why it is set. The check lets such a row pass and lists it as a warning until somebody fills in the reason.
 
 Nothing is set for high availability. The chart's defaults already run one replica of each component, without redis-ha and without autoscaling.
 
@@ -83,10 +87,16 @@ python3 -m unittest discover -s rules
 
 CI (`.github/workflows/helm-template.yaml`) runs the check and its tests on every pull request, after it has linted and rendered the chart. It first adds every chart repository from `Chart.yaml`, because `helm dependency build` only downloads from repositories that Helm knows. In CI a missing download is a failure, not a skip.
 
-The other homeserver repos run the same checker. `rules/action.yml` makes it one step in their workflows, pinned to one commit of this repo:
+On a pull request, CI also renders the manifests twice, from the pull request and from its base, and writes what differs into the summary of the run: which objects are added, removed or changed, with a diff of each changed one. Comments and the order of keys are not compared. This is evidence to read before merging. It never fails the run.
+
+The other homeserver repos run the same two programs. `rules/action.yml` makes them one step in their workflows, pinned to one commit of this repo. `render` holds the commands that print that repo's manifests:
 
 ```yaml
 - uses: Tilusch/homeserver-argocd/rules@<commit>
+  with:
+    render: |
+      helm dependency build . > /dev/null
+      helm template dex . -n dex
 ```
 
 `AGENTS.md` is the same file in every repo. The check fails in a repo whose copy differs from the one at that commit. To give a repo a newer checker, change the commit in its workflow and copy `AGENTS.md` over.

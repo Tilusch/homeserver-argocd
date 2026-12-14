@@ -522,12 +522,12 @@ def chart_findings(root, chart_dir, require_dependencies, notes):
             if require_dependencies:
                 findings.append(Finding(chart_name, line, col, "missing-dependency", message))
             else:
-                notes.append(f"{chart_name}: {message}")
+                notes.append(f"{chart_name}: skipped, {message}")
         defaults[dependency.get("alias") or name] = (name, version, found)
     return findings, chart, defaults
 
 
-def values_findings(root, name, chart_dir, defaults, names, tables):
+def values_findings(root, name, chart_dir, defaults, names, tables, notes):
     text = (root / name).read_text(encoding="utf-8")
     try:
         values = load_mapping(text)
@@ -571,6 +571,7 @@ def values_findings(root, name, chart_dir, defaults, names, tables):
         )
         return
     explained = []
+    unanswered = []
     for line, cells in tables[name]:
         cell = CODE_CELL.fullmatch(cells[0]) if cells else None
         path = parse_path(cell.group(1)) if cell else None
@@ -595,9 +596,16 @@ def values_findings(root, name, chart_dir, defaults, names, tables):
         if len(cells) < 2 or not cells[1]:
             yield Finding(
                 "README.md", line, 1, "table-row",
-                f"row `{format_path(path)}` does not say why the value is set. Fill in the second cell.",
+                f"row `{format_path(path)}` does not say why the value is set. Fill in the second cell, or start it with ? when nothing says why.",
             )
+        elif cells[1].startswith("?"):
+            unanswered.append(format_path(path))
         explained.append(path)
+    if unanswered:
+        notes.append(
+            f"README.md: {len(unanswered)} row(s) of the `{name}` table start with ?, so nothing says yet why these values are set: "
+            + ", ".join(unanswered)
+        )
     for path in set_paths:
         if not any(path[: len(row)] == row for row in explained):
             yield Finding(
@@ -612,7 +620,7 @@ def agents_findings(root, canonical, notes):
     canonical = Path(canonical)
     mine = root / "AGENTS.md"
     if not canonical.is_file():
-        notes.append(f"AGENTS.md: {canonical} is missing, so AGENTS.md cannot be compared with it.")
+        notes.append(f"AGENTS.md: skipped, {canonical} is missing, so AGENTS.md cannot be compared with it.")
         return
     source = "the AGENTS.md next to rules/check.py, in the repository that holds the checker"
     if not mine.is_file():
@@ -689,7 +697,7 @@ def check(root, require_dependencies=False, canonical_agents=None):
         chart, defaults = charts[chart_dir]
         if chart.get("type") == "library":
             continue
-        findings.extend(values_findings(root, name, chart_dir, defaults, names, tables))
+        findings.extend(values_findings(root, name, chart_dir, defaults, names, tables, notes))
     return sorted(set(findings)), notes
 
 
@@ -724,9 +732,9 @@ def main(argv=None):
     findings, notes = check(arguments.root, arguments.require_dependencies, canonical_agents)
     on_github = os.environ.get("GITHUB_ACTIONS") == "true"
     for note in notes:
-        print(f"skipped: {note}", file=sys.stderr)
+        print(f"note: {note}", file=sys.stderr)
         if on_github:
-            print(f"::warning title=skipped::{note}")
+            print(f"::warning title=rules::{note}")
     for finding in findings:
         print(finding)
         if on_github:

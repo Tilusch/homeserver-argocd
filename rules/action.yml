@@ -1,5 +1,10 @@
 name: Check the rules
-description: Runs rules/check.py of homeserver-argocd on the repository of the workflow that calls it.
+description: Runs rules/check.py of homeserver-argocd on the repository of the workflow that calls it. On a pull request it also shows what changes in the rendered manifests.
+inputs:
+  render:
+    description: Shell commands that print the rendered manifests. They run from the root of the repository, once on the pull request and once on its base.
+    required: false
+    default: ""
 runs:
   using: composite
   steps:
@@ -12,3 +17,9 @@ runs:
     - name: Check the rules
       shell: bash
       run: python3 -B "$GITHUB_ACTION_PATH/check.py" --require-dependencies
+    - name: Show what the pull request changes in the rendered manifests
+      if: github.event_name == 'pull_request' && inputs.render != ''
+      shell: bash
+      env:
+        RENDER: ${{ inputs.render }}
+      run: bash "$GITHUB_ACTION_PATH/render-diff.sh"

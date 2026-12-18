@@ -12,10 +12,14 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 import yaml
+from yamllint import linter
+from yamllint.config import YamlLintConfig
+from yamllint.parser import comments_between_tokens
 
 RULES = {
-    "comment": "No comments in YAML, Helm templates and ignore files. Reasons live in README.md.",
+    "comment": "No comments in YAML, Helm templates and ignore files except Renovate refs on pinned actions. Reasons live in README.md.",
     "flow-mapping": "Mappings are written in block style. Only an empty {} stays inline.",
+    "key-duplicates": "No duplicate mapping keys in plain YAML.",
     "flow-sequence": "An inline list stays on one line.",
     "dependency-pin": "Chart dependencies are pinned to one exact version.",
     "repeats-default": "No value repeats the default of the upstream chart.",
@@ -28,6 +32,7 @@ RULES = {
     "agents-file": "AGENTS.md is the copy from the repository that holds the checker.",
 }
 
+YAML_LINT = YamlLintConfig(file=Path(__file__).with_name(".yamllint.yaml"))
 YAML_SUFFIXES = (".yaml", ".yml")
 TEMPLATE_SUFFIXES = (".yaml", ".yml", ".tpl")
 IGNORE_FILES = (".gitignore", ".helmignore", ".dockerignore")
@@ -37,6 +42,11 @@ EXACT_VERSION = re.compile(
     r"v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?"
 )
 ACTION = re.compile(r"\{\{.*?\}\}", re.S)
+ACTION_FILE = re.compile(r"\.github/workflows/[^/]+\.ya?ml|rules/action\.yml")
+RENOVATE_REF = re.compile(
+    r" *(?:- +)?uses: +[a-zA-Z0-9-]+/[\w.-]+(?:/[\w.-]+)*@[0-9a-f]{40} +# (?:main|v\d+(?:\.\d+){0,2})",
+    re.ASCII,
+)
 RESOURCES_KEY = re.compile(r"^( *)(?:- )?resources:[ \t]*$")
 LIMITS_KEY = re.compile(r"^ *limits:")
 LIMITS_MESSAGE = "resource limit outside a values file. Set resources through a values file: there a memory limit can have its own README.md row that says why. A CPU limit is never set."
@@ -145,25 +155,13 @@ def mask_template(text):
 
 
 def comment_offsets(text, tokens):
-    covered = bytearray(len(text) + 1)
-    offsets = []
-    for token in tokens:
-        start, end = token.start_mark.index, token.end_mark.index
-        covered[start:end] = b"\x01" * (end - start)
+    for token, following in zip(tokens, tokens[1:]):
+        yield from (comment.pointer for comment in comments_between_tokens(token, following))
         if isinstance(token, yaml.ScalarToken) and token.style in ("|", ">"):
-            header_end = text.find("\n", start)
-            header_comment = text.find(" #", start, len(text) if header_end == -1 else header_end)
-            if header_comment != -1:
-                offsets.append(header_comment + 1)
-    index = text.find("#")
-    while index != -1:
-        if not covered[index] and (index == 0 or text[index - 1] in " \t\n"):
-            offsets.append(index)
-            index = text.find("\n", index)
-            if index == -1:
-                break
-        index = text.find("#", index + 1)
-    return offsets
+            start = token.start_mark.index
+            header = text[start:token.end_mark.index].partition("\n")[0]
+            if "#" in header:
+                yield start + header.index("#")
 
 
 def scan_template(masked):
@@ -187,6 +185,8 @@ def unreadable(name, error):
 
 
 def style_findings(name, text, template=False, reasons_table=False):
+    if not text.endswith("\n"):
+        text += "\n"  # Let yamllint see a trailing comment before the mapping closes.
     template_comments = []
     source_lines = Lines(text)
     try:
@@ -198,27 +198,28 @@ def style_findings(name, text, template=False, reasons_table=False):
     except yaml.YAMLError as error:
         yield unreadable(name, error)
         return
-    depth = 0
-    opened_at = []
-    for position, token in enumerate(tokens):
-        line, col = token.start_mark.line + 1, token.start_mark.column + 1
-        if isinstance(token, yaml.FlowMappingStartToken):
-            if not isinstance(tokens[position + 1], yaml.FlowMappingEndToken):
+    # Plain YAML is already parsed. Masked Helm branches are fragments and may repeat keys.
+    for problem in linter.get_cosmetic_problems(text, YAML_LINT, name):
+        if problem.rule == "braces":
+            yield Finding(
+                name, problem.line, problem.column - 1, "flow-mapping",
+                "inline mapping. Write it in block style, one key per line. Only an empty {} may stay inline.",
+            )
+        elif problem.rule == "key-duplicates" and not template:
+            yield Finding(
+                name, problem.line, problem.column, problem.rule,
+                f"{problem.desc}. Keep one entry for this key so another value cannot silently replace it.",
+            )
+    stack = []
+    for token in tokens:
+        if isinstance(token, (yaml.FlowMappingStartToken, yaml.FlowSequenceStartToken)):
+            stack.append(token)
+        elif stack and isinstance(token, (yaml.FlowMappingEndToken, yaml.FlowSequenceEndToken)):
+            opened = stack.pop()
+            if (not stack and isinstance(opened, yaml.FlowSequenceStartToken)
+                    and opened.start_mark.line != token.start_mark.line):
                 yield Finding(
-                    name, line, col, "flow-mapping",
-                    "inline mapping. Write it in block style, one key per line. Only an empty {} may stay inline.",
-                )
-            opened_at.append(None)
-            depth += 1
-        elif isinstance(token, yaml.FlowSequenceStartToken):
-            opened_at.append((line, col) if depth == 0 else None)
-            depth += 1
-        elif isinstance(token, (yaml.FlowMappingEndToken, yaml.FlowSequenceEndToken)):
-            depth = max(depth - 1, 0)
-            opened = opened_at.pop() if opened_at else None
-            if opened and line != opened[0]:
-                yield Finding(
-                    name, opened[0], opened[1], "flow-sequence",
+                    name, opened.start_mark.line + 1, opened.start_mark.column + 1, "flow-sequence",
                     "inline list over several lines. Keep it on one line or write it as a block list.",
                 )
     where = (
@@ -226,8 +227,12 @@ def style_findings(name, text, template=False, reasons_table=False):
         if reasons_table
         else "Move the reason to README.md, or drop it when the README already says it."
     )
+    action_lines = text.split("\n") if ACTION_FILE.fullmatch(name) else None
     for offset in comment_offsets(text, tokens):
-        yield Finding(name, *source_lines.locate(offset), "comment", f"comment. Delete it. {where}")
+        line, col = source_lines.locate(offset)
+        if action_lines and RENOVATE_REF.fullmatch(action_lines[line - 1]):
+            continue
+        yield Finding(name, line, col, "comment", f"comment. Delete it. {where}")
     for offset in template_comments:
         yield Finding(name, *source_lines.locate(offset), "comment", f"template comment. Delete it. {where}")
 

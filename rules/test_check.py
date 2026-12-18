@@ -115,8 +115,24 @@ class YamlStyle(RepositoryTest):
         self.assertEqual(self.found(files, "flow-mapping"), [("apps/app.yaml", 2)])
 
     def test_empty_inline_mapping_is_allowed(self):
-        files = {"apps/app.yaml": "volumes:\n  - name: tmp\n    emptyDir: {}\n"}
+        files = {"apps/app.yaml": "volumes:\n  - name: tmp\n    emptyDir: {}\n  - emptyDir: { }\n"}
         self.assertEqual(self.found(files, "flow-mapping"), [])
+
+    def test_duplicate_mapping_key_is_reported_at_the_second_entry(self):
+        files = {"values.yaml": "service:\n  port: 80\n  'port': 443\n"}
+        findings, _ = check.check(self.repository(files))
+        self.assertEqual([(f.rule, f.line, f.col) for f in findings], [("key-duplicates", 3, 3)])
+        self.assertIn("port", findings[0].message)
+
+    def test_same_key_in_distinct_documents_is_allowed(self):
+        files = {"apps/app.yaml": "kind: Service\n---\nkind: Deployment\n"}
+        self.assertEqual(self.found(files, "key-duplicates"), [])
+
+    def test_mutually_exclusive_helm_branches_may_use_the_same_key(self):
+        template = "{{- if .Values.local }}\nport: 80\n{{- else }}\nport: 443\n{{- end }}\n"
+        files = {"Chart.yaml": WRAPPER_CHART, "templates/service.yaml": template}
+        findings, _ = check.check(self.repository(files))
+        self.assertEqual(findings, [])
 
     def test_inline_list_on_one_line_is_allowed(self):
         files = {"apps/app.yaml": "rules:\n  - verbs: [get, list]\n"}
@@ -174,6 +190,34 @@ class YamlStyle(RepositoryTest):
 
 
 class Comments(RepositoryTest):
+    def test_renovate_refs_on_pinned_actions_are_allowed(self):
+        sha = "a1" * 20
+        files = {
+            ".github/workflows/build.yml": f"steps:\n  - uses: actions/checkout@{sha} # v5\n",
+            ".github/workflows/check.yaml": f"uses: Tilusch/homeserver-argocd/rules@{sha} # main\n",
+            "rules/action.yml": f"steps:\n  - uses: actions/setup-python@{sha} # v6.1\n  - uses: azure/setup-helm@{sha} # v4.0.2\n",
+        }
+        self.assertEqual(self.found(files, "comment"), [])
+
+    def test_renovate_refs_must_match_the_path_key_pin_and_ref(self):
+        sha = "a1" * 20
+        action = f"uses: actions/checkout@{sha} # v5"
+        files = {
+            ".github/workflows/build.yml": (
+                "steps:\n"
+                "  - uses: actions/checkout@v5 # v5\n"
+                f"  - uses: actions/checkout@{sha[:7]} # v5\n"
+                f"  - uses: actions/checkout@{sha.upper()} # main\n"
+                f"  - {action} extra text\n"
+                f"  - uses: actions/checkout@{sha} # latest\n"
+                f"  - name: actions/checkout@{sha} # v5\n"
+            ),
+            "apps/app.yaml": action,
+            "rules/action.yaml": action,
+        }
+        expected = [(".github/workflows/build.yml", line) for line in range(2, 8)]
+        self.assertEqual(self.found(files, "comment"), expected + [("apps/app.yaml", 1), ("rules/action.yaml", 1)])
+
     def test_comment_on_its_own_line_and_after_a_value_are_reported(self):
         files = {"apps/app.yaml": "# what this is\nkind: Application\nspec:\n  prune: true  # why\n"}
         self.assertEqual(self.found(files, "comment"), [("apps/app.yaml", 1), ("apps/app.yaml", 4)])

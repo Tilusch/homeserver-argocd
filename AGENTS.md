@@ -4,8 +4,9 @@
 
 `rules/check.py` in homeserver-argocd decides these rules, and CI runs it on every pull request in every homeserver repository. Each finding names the file, the line and what to change, so fix what it reports. The README says how to run it.
 
-- `comment`: No comments in YAML, Helm templates and ignore files. Reasons live in README.md.
+- `comment`: No comments in YAML, Helm templates and ignore files except Renovate refs on pinned actions. Reasons live in README.md.
 - `flow-mapping`: Mappings are written in block style. Only an empty {} stays inline.
+- `key-duplicates`: No duplicate mapping keys in plain YAML.
 - `flow-sequence`: An inline list stays on one line.
 - `dependency-pin`: Chart dependencies are pinned to one exact version.
 - `repeats-default`: No value repeats the default of the upstream chart.
@@ -19,7 +20,12 @@
 
 CI runs two more verifications on every pull request: it scans the Git history for secrets, and it validates the rendered manifests against the schemas of Kubernetes and of the CRDs. Both fail the run and say what to do.
 
-A correction I make twice becomes a check in `rules/check.py`, with a test in `rules/test_check.py` and a line in this list. It does not become a longer rule below.
+When a correction recurs, first check whether an existing tool can prevent it. Add a regression test and list the check here. Use `rules/check.py` only for gaps in the available tools.
+
+## Reuse existing tools
+
+- Check native features and maintained tools before writing a script. Prefer configuration when it covers the required behavior.
+- Keep custom code limited to the missing behavior. Explain the gap in the pull request and test that the change preserves existing safeguards.
 
 ## Structure
 

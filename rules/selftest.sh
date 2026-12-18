@@ -12,7 +12,7 @@ expect() {
   shift 3
   local output status
   output="$(GITHUB_ACTIONS=false GITHUB_STEP_SUMMARY= GITHUB_EVENT_NAME= GITHUB_EVENT_PATH= \
-    GITHUB_BASE_REF= BASE_SHA= RUNNER_TEMP="$scratch" "$@" 2>&1)"
+    GITHUB_BASE_REF= BASE_SHA= EXPECTED_DIFF= RUNNER_TEMP="$scratch" "$@" 2>&1)"
   status=$?
   if [ "$status" -eq "$wanted" ] && printf '%s' "$output" | grep -q -- "$needle"; then
     echo "ok: $title"
@@ -29,6 +29,11 @@ render() {
 expect "valid manifests pass the schema validation" 0 "0 invalid" render valid.yaml
 expect "a field that does not exist in a Deployment fails" 1 "Deployment web" render unknown-field-in-deployment.yaml
 expect "a field that does not exist in a custom resource fails" 1 "Widget one" render unknown-field-in-custom-resource.yaml
+
+missing_schema() {
+  RENDER="printf 'apiVersion: selftest.example/v1\\nkind: Unregistered\\nmetadata:\\n  name: example\\n'" bash "$here/verify.sh"
+}
+expect "a missing schema fails validation" 1 "Unregistered" missing_schema
 
 failed_validator() {
   kubeconform() {
@@ -65,5 +70,14 @@ git -C "$repository" -c user.name=selftest -c user.email=selftest@example.com co
 echo "name: clean" > "$repository/config.yaml"
 git -C "$repository" -c user.name=selftest -c user.email=selftest@example.com commit --quiet -am "remove it again"
 expect "a token that was committed once fails the secret scan, even after its removal" 1 "possible secret" scan
+
+annotation() {
+  local report
+  report="$(GITHUB_ACTIONS=true scan)"
+  [ "$?" -eq 1 ] && [[ "$report" != *"$token"* ]] && \
+    [[ "$report" == *"::error file=config.yaml,line=1,title=secret::possible secret"* ]] && \
+    [[ "$report" == *".gitleaksignore: $(git -C "$repository" rev-parse HEAD~1):config.yaml:"* ]] && echo "safe annotation"
+}
+expect "the annotation includes the fingerprint and hides the token" 0 "safe annotation" annotation
 
 exit "$failed"

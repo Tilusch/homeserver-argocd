@@ -66,7 +66,7 @@ validate() {
   python3 -B "$here/schema_check.py" crds "$work/head.yaml" "$schemas" 2> /dev/null \
     || fail "Schema validation" "the CRDs in the rendered manifests could not be turned into schemas."
   local status=0
-  "$TOOL" -strict -verbose -output json -ignore-missing-schemas -skip CustomResourceDefinition \
+  "$TOOL" -strict -verbose -output json -skip CustomResourceDefinition \
     -schema-location default \
     -schema-location "$schemas/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json" \
     -schema-location "$catalog" \

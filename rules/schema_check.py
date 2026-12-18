@@ -76,9 +76,11 @@ def sort(resources):
         status = str(resource.get("status") or "").lower().removeprefix("status")
         if status == "valid":
             valid += 1
-        elif status == "skipped":
+        elif status == "skipped" or (status == "error" and "could not find schema" in (resource.get("msg") or "")):
             if resource.get("kind") != "CustomResourceDefinition":
                 skipped.append(resource)
+            elif status != "skipped":
+                invalid.append(resource)
         else:
             invalid.append(resource)
     return invalid, skipped, valid

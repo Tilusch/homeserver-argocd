@@ -64,12 +64,12 @@ spec:
         self.assertEqual(verdict, "no difference in 2 rendered objects")
         self.assertIn("same 2 objects", markdown)
 
-    def test_changed_value_is_shown_as_a_diff_of_that_object(self):
+    def test_only_the_changed_field_is_shown(self):
         verdict, markdown = render_diff.report(BASE, BASE.replace("replicas: 1", "replicas: 2"))
         self.assertEqual(verdict, "1 changed, 0 added, 0 removed, of 2 rendered objects")
         self.assertIn("**Changed (more than versions): `Deployment site/web`**", markdown)
-        self.assertIn("-  replicas: 1", markdown)
-        self.assertIn("+  replicas: 2", markdown)
+        self.assertIn("spec.replicas", markdown)
+        self.assertNotIn("replicas:", markdown)
         self.assertNotIn("Service site/web", markdown)
 
     def test_added_and_removed_objects_are_listed(self):
@@ -115,7 +115,7 @@ spec:
         - name: web
           image: ghcr.io/example/web:{app}
           args:
-            - --config-reloader=quay.io/example/reloader:{app}
+            - --config-reloader=quay.io/example/reloader:v3.6.4
 {extra}"""
 
 
@@ -124,15 +124,29 @@ def bumped(chart="1.4.2", app="v3.6.4", checksum="0f1e2d", extra=""):
 
 
 class VersionsOnly(unittest.TestCase):
-    def test_chart_label_image_tag_argument_and_checksum_are_versions(self):
+    def test_chart_label_image_tag_and_checksum_are_versions(self):
         diff = render_diff.compare(bumped(), bumped(chart="1.4.3", app="v3.6.5", checksum="aa99bb"))
         self.assertEqual(list(diff.changed), ["Deployment site/web"])
         self.assertEqual(diff.beyond_versions, {})
 
     def test_image_digest_and_commit_tag_are_versions(self):
-        base = "kind: Deployment\nmetadata:\n  name: web\nspec:\n  image: ghcr.io/example/web:sha-d5c2248\n  other: nginx@sha256:" + "a" * 64 + "\n"
-        head = "kind: Deployment\nmetadata:\n  name: web\nspec:\n  image: ghcr.io/example/web:sha-0a1b2c3\n  other: nginx@sha256:" + "b" * 64 + "\n"
-        self.assertEqual(render_diff.compare(base, head).beyond_versions, {})
+        for old, new in (("web:sha-d5c2248", "web:sha-0a1b2c3"),
+                         ("nginx@sha256:" + "a" * 64, "nginx@sha256:" + "b" * 64)):
+            base = BASE.replace("nginx:1.27", old)
+            head = BASE.replace("nginx:1.27", new)
+            self.assertTrue(render_diff.compare(base, head).changed)
+            self.assertEqual(render_diff.compare(base, head).beyond_versions, {})
+
+    def test_version_shaped_configuration_is_not_a_version_bump(self):
+        for key, old, new in (("address", "10.0.0.1", "10.0.0.2"), ("cidr", "10.1.0.0/16", "10.2.0.0/16"),
+                              ("image", "nginx:1.27", "nginx:1.28"), ("threshold", "0.5", "1.5")):
+            with self.subTest(key=key):
+                base = f"kind: ConfigMap\nmetadata:\n  name: demo\ndata:\n  {key}: '{old}'\n"
+                self.assertFalse(render_diff.judge("versions", render_diff.compare(base, base.replace(old, new)))[0])
+        base = bumped(extra="          resources:\n            requests:\n              cpu: '0.5'\n")
+        for head in (base.replace("0.5", "1.5"), base.replace("reloader:v3.6.4", "reloader:v3.6.5"),
+                     base.replace("web-1.4.2", "other-1.4.3"), base.replace("replicas: 1", "replicas: true")):
+            self.assertFalse(render_diff.judge("versions", render_diff.compare(base, head))[0])
 
     def test_new_argument_is_more_than_a_version(self):
         diff = render_diff.compare(bumped(), bumped(app="v3.6.5", extra="            - --new-flag\n"))
@@ -217,10 +231,16 @@ class Outcome(unittest.TestCase):
     def test_outside_a_pull_request_nothing_is_checked(self):
         self.assertEqual(render_diff.outcome(None, self.REPLICAS)[0], render_diff.UNCHECKED)
 
-    def test_person_who_declares_nothing_is_not_checked(self):
+    def test_person_must_declare_a_diff(self):
         state, message = render_diff.outcome({**self.PERSON, "body": "More replicas."}, self.REPLICAS)
-        self.assertEqual(state, render_diff.UNCHECKED)
-        self.assertIn("nothing declared, nothing checked: 1 changed", message)
+        self.assertEqual(state, render_diff.FAILED)
+        self.assertIn("Missing Rendered diff declaration", message)
+
+    def test_empty_duplicate_or_partial_declarations_fail(self):
+        for body in ("Rendered diff: \nnone", "Rendered diff: none\nRendered diff: versions",
+                     "Rendered diff: Deployment web, typo"):
+            self.assertEqual(render_diff.outcome({"body": body}, self.SAME)[0], render_diff.FAILED)
+        self.assertFalse(render_diff.judge("Deployment web, typo", self.REPLICAS)[0])
 
     def test_person_who_declares_is_checked(self):
         self.assertEqual(render_diff.outcome({**self.PERSON, "body": "Rendered diff: none"}, self.REPLICAS)[0], render_diff.FAILED)
@@ -239,12 +259,12 @@ class Outcome(unittest.TestCase):
         self.assertEqual(render_diff.outcome(request, self.REPLICAS)[0], render_diff.FAILED)
         self.assertEqual(render_diff.outcome(request, self.SAME)[0], render_diff.PASSED)
 
-    def test_line_in_a_bot_pull_request_is_what_counts(self):
-        self.assertEqual(render_diff.outcome({**self.BOT, "body": "Rendered diff: Deployment web"}, self.REPLICAS)[0], render_diff.PASSED)
+    def test_a_bot_may_narrow_but_never_expand_the_allowed_changes(self):
+        self.assertEqual(render_diff.outcome({**self.BOT, "body": "Rendered diff: Deployment web"}, self.REPLICAS)[0], render_diff.FAILED)
         self.assertEqual(render_diff.outcome({**self.BOT, "body": "Rendered diff: none"}, self.BUMP)[0], render_diff.FAILED)
 
     def test_pull_request_without_author_and_branch_counts_as_a_person(self):
-        self.assertEqual(render_diff.outcome({"body": None}, self.REPLICAS)[0], render_diff.UNCHECKED)
+        self.assertEqual(render_diff.outcome({"body": None}, self.REPLICAS)[0], render_diff.FAILED)
 
 
 class CommandLine(unittest.TestCase):
@@ -252,7 +272,9 @@ class CommandLine(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             Path(directory, "base.yaml").write_text(base, encoding="utf-8")
             Path(directory, "head.yaml").write_text(head, encoding="utf-8")
-            environment = {"GITHUB_ACTIONS": "true", "GITHUB_STEP_SUMMARY": "", "GITHUB_EVENT_PATH": ""}
+            summary = Path(directory, "summary.md")
+            environment = {"GITHUB_ACTIONS": "true", "GITHUB_STEP_SUMMARY": str(summary), "GITHUB_EVENT_PATH": "",
+                           "GITHUB_EVENT_NAME": "push" if description == "absent" else "pull_request"}
             if description != "absent":
                 event = Path(directory, "event.json")
                 event.write_text(json.dumps({"pull_request": {"body": description, **(request or {})}}), encoding="utf-8")
@@ -262,12 +284,21 @@ class CommandLine(unittest.TestCase):
             with contextlib.redirect_stdout(output), mock.patch.dict(os.environ, environment):
                 status = render_diff.main(["--comment", str(comment), str(Path(directory, "base.yaml")), str(Path(directory, "head.yaml"))])
             self.comment = comment.read_text(encoding="utf-8")
+            self.assertEqual(summary.read_text(encoding="utf-8"), self.comment)
         return status, output.getvalue()
 
     def test_outside_a_pull_request_the_diff_is_only_reported(self):
         status, output = self.run_diff(BASE, BASE.replace("replicas: 1", "replicas: 2"))
         self.assertEqual(status, 0)
         self.assertIn("::notice title=Rendered manifests::1 changed", output)
+
+    def test_local_expected_diff_is_enforced(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base, head = Path(directory, "base"), Path(directory, "head")
+            base.write_text(BASE)
+            head.write_text(BASE.replace("replicas: 1", "replicas: 2"))
+            with mock.patch.dict(os.environ, {"EXPECTED_DIFF": "none"}, clear=True), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(render_diff.main([str(base), str(head)]), render_diff.NOT_AS_DECLARED)
 
     def test_pull_request_whose_diff_is_the_declared_one_passes(self):
         status, output = self.run_diff(BASE, BASE, "Rendered diff: none")
@@ -280,14 +311,21 @@ class CommandLine(unittest.TestCase):
         self.assertEqual(status, render_diff.NOT_AS_DECLARED)
         self.assertIn("::error title=Rendered manifests::declared none, but 1 changed", output)
         self.assertIn("**Check failed:** declared none", self.comment)
-        self.assertIn("-  replicas: 1", self.comment)
+        self.assertIn("spec.replicas", self.comment)
 
-    def test_pull_request_that_declares_nothing_passes_and_shows_the_diff(self):
+    def test_missing_declaration_fails_and_shows_changed_fields(self):
         status, output = self.run_diff(BASE, BASE.replace("replicas: 1", "replicas: 2"), None)
-        self.assertEqual(status, 0)
-        self.assertIn("::notice title=Rendered manifests::nothing declared, nothing checked: 1 changed", output)
-        self.assertIn("**Not checked:** the description has no `Rendered diff:` line", self.comment)
-        self.assertIn("+  replicas: 2", self.comment)
+        self.assertEqual(status, render_diff.NOT_AS_DECLARED)
+        self.assertIn("Missing Rendered diff declaration", output)
+        self.assertIn("spec.replicas", self.comment)
+
+    def test_neither_report_nor_annotation_contains_rendered_values(self):
+        for kind in ("Secret", "ConfigMap"):
+            base = f"kind: {kind}\nmetadata:\n  name: settings\ndata:\n  config: old-sentinel\n  other: nearby-sentinel\n"
+            status, output = self.run_diff(base, base.replace("old-sentinel", "new-sentinel"), "Rendered diff: versions")
+            self.assertEqual(status, render_diff.NOT_AS_DECLARED)
+            self.assertIn("data.config", self.comment)
+            self.assertNotIn("sentinel", self.comment + output)
 
     def test_bot_pull_request_that_changes_more_than_versions_fails(self):
         status, output = self.run_diff(BASE, BASE.replace("replicas: 1", "replicas: 2"), "", request={"user": {"type": "Bot"}, "head": {"ref": "renovate/web-1.x"}})

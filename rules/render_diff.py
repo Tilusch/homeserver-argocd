@@ -1,17 +1,13 @@
 #!/usr/bin/env python3
 import argparse
-import difflib
 import json
 import os
 import re
 import sys
 from dataclasses import dataclass, field
 
-import yaml
-
 import rendered
 
-DUMPER = getattr(yaml, "CSafeDumper", yaml.SafeDumper)
 MAX_DIFF_LINES = 80
 MAX_OBJECTS = 40
 NOT_AS_DECLARED = 3
@@ -19,13 +15,11 @@ PASSED = "passed"
 FAILED = "failed"
 UNCHECKED = "unchecked"
 HELD = "held to versions, because the description declares nothing and the pull request comes from a bot or a renovate/ branch"
-VERSION = re.compile(
-    r"sha256:[0-9a-f]{64}"
-    r"|\b[0-9a-f]{40,64}\b"
-    r"|\bsha-[0-9a-f]{7,40}\b"
-    r"|v?\d+(?:\.\d+)+(?:[-+][0-9A-Za-z.-]+)?"
-)
-DECLARATION = re.compile(r"(?im)^[\s>*_`-]*rendered diff[\s*_`]*:[\s*_`]*(.+?)[\s*_`.]*$")
+VERSION = r"v?[0-9]+(?:\.[0-9]+)+(?:[-+_][0-9A-Za-z._-]+)?"
+IMAGE = re.compile(rf"([^@\s]+?)(?::(?:{VERSION}|sha-[0-9a-f]{{7,40}})|@sha256:[0-9a-f]{{64}})")
+CHART = re.compile(rf"(.+?)-({VERSION})")
+TEMPLATES = ((), ("spec", "template"), ("spec", "jobTemplate", "spec", "template"))
+DECLARATION = re.compile(r"(?im)^[ \t>*_`-]*rendered diff[ \t*_`]*:[ \t*_`]*(.*?)[ \t*_`.\r]*$")
 FORMS = (
     '"Rendered diff: none", "Rendered diff: versions" or "Rendered diff: Deployment web, ConfigMap settings"'
 )
@@ -66,47 +60,51 @@ def objects(text):
     return found
 
 
-def dump(document):
-    return yaml.dump(document, Dumper=DUMPER, sort_keys=True, default_flow_style=False).splitlines()
-
-
-def mask(text):
-    return VERSION.sub("<version>", text)
-
-
 def only_a_version(base, head, path):
-    if len(path) >= 2 and path[-2] == "annotations" and str(path[-1]).startswith("checksum/"):
-        return True
-    return isinstance(base, str) and isinstance(head, str) and mask(base) == mask(head)
+    if not isinstance(base, str) or not isinstance(head, str):
+        return False
+    if len(path) >= 3 and path[:-3] in TEMPLATES:
+        if path[-3:-1] == ("metadata", "annotations") and str(path[-1]).startswith("checksum/"):
+            return all(re.fullmatch(r"[0-9a-fA-F]+", value) for value in (base, head))
+        if path[-3:-1] == ("metadata", "labels"):
+            if path[-1] == "app.kubernetes.io/version":
+                return all(re.fullmatch(VERSION, value) for value in (base, head))
+            if path[-1] == "helm.sh/chart":
+                old, new = CHART.fullmatch(base), CHART.fullmatch(head)
+                return bool(old and new and old[1] == new[1])
+    if (len(path) >= 4 and path[:-4] in TEMPLATES and path[-4] == "spec"
+            and path[-3] in ("containers", "initContainers") and isinstance(path[-2], int) and path[-1] == "image"):
+        old, new = IMAGE.fullmatch(base), IMAGE.fullmatch(head)
+        return bool(old and new and old[1] == new[1])
+    return False
 
 
-def beyond_versions(base, head, path=()):
+def changes(base, head, path=()):
     if isinstance(base, dict) and isinstance(head, dict):
         for key in sorted(set(base) | set(head), key=str):
             if key not in base or key not in head:
-                yield path + (key,)
+                yield path + (key,), False
             else:
-                yield from beyond_versions(base[key], head[key], path + (key,))
+                yield from changes(base[key], head[key], path + (key,))
     elif isinstance(base, list) and isinstance(head, list):
         if len(base) != len(head):
-            yield path
+            yield path, False
         else:
             for index, (old, new) in enumerate(zip(base, head)):
-                yield from beyond_versions(old, new, path + (index,))
-    elif base != head and not only_a_version(base, head, path):
-        yield path
+                yield from changes(old, new, path + (index,))
+    elif type(base) is not type(head) or base != head:
+        yield path, only_a_version(base, head, path)
 
 
 def compare(base_text, head_text):
     base, head = objects(base_text), objects(head_text)
     diff = Diff(total=len(head), added=sorted(set(head) - set(base)), removed=sorted(set(base) - set(head)))
     for key in sorted(set(base) & set(head)):
-        if base[key] != head[key]:
-            lines = difflib.unified_diff(dump(base[key]), dump(head[key]), "base", "pull request", lineterm="", n=2)
-            diff.changed[key] = list(lines)[2:]
-            paths = [".".join(map(str, path)) for path in beyond_versions(base[key], head[key])]
-            if paths:
-                diff.beyond_versions[key] = paths
+        for path, version in changes(base[key], head[key]):
+            field_name = ".".join(map(str, path))
+            diff.changed.setdefault(key, []).append(field_name)
+            if not version:
+                diff.beyond_versions.setdefault(key, []).append(field_name)
     return diff
 
 
@@ -122,9 +120,9 @@ def markdown(diff):
             lines.append("")
     for name, changes in list(diff.changed.items())[:MAX_OBJECTS]:
         kind = "more than versions" if name in diff.beyond_versions else "versions only"
-        lines += [f"**Changed ({kind}): `{name}`**", "", "```diff"] + changes[:MAX_DIFF_LINES]
+        lines += [f"**Changed ({kind}): `{name}`**", "", "```text"] + changes[:MAX_DIFF_LINES]
         if len(changes) > MAX_DIFF_LINES:
-            lines.append(f"... {len(changes) - MAX_DIFF_LINES} more lines")
+            lines.append(f"... {len(changes) - MAX_DIFF_LINES} more fields")
         lines += ["```", ""]
     if len(diff.changed) > MAX_OBJECTS:
         lines.append(f"and {len(diff.changed) - MAX_OBJECTS} more changed objects")
@@ -137,8 +135,10 @@ def report(base_text, head_text):
 
 
 def declaration(description):
-    match = DECLARATION.search(description or "")
-    return match.group(1).strip() if match else None
+    matches = DECLARATION.findall(description or "")
+    if len(matches) > 1:
+        raise ValueError("Keep exactly one Rendered diff declaration in the pull request description.")
+    return matches[0].strip() if matches else None
 
 
 def identity(key):
@@ -150,7 +150,7 @@ def identity(key):
 def declared_objects(declared):
     for item in declared.split(","):
         words = item.replace("`", " ").split()
-        if len(words) >= 2:
+        if len(words) == 2:
             namespace, _, name = words[-1].rpartition("/")
             yield words[0], namespace or None, name
 
@@ -181,7 +181,7 @@ def judge(declared, diff):
             return False, f"declared versions, but {more}. Look at the diff, then name the objects in the description if this is wanted."
         return True, f"as declared (versions): {diff.verdict}"
     wanted = list(declared_objects(declared))
-    if not wanted:
+    if len(wanted) != len(declared.split(",")):
         return False, f'the line "Rendered diff: {declared}" is none of the known forms: {FORMS}.'
     unexpected = [key for key in diff.differing if not any(matches(item, key) for item in wanted)]
     unchanged = [f"{kind} {name}" for kind, namespace, name in wanted if not any(matches((kind, namespace, name), key) for key in diff.differing)]
@@ -212,31 +212,34 @@ def unattended(request):
 def outcome(request, diff):
     if request is None:
         return UNCHECKED, diff.verdict
-    declared = declaration(request.get("body"))
+    try:
+        declared = declaration(request.get("body"))
+    except ValueError as error:
+        return FAILED, str(error)
     if declared is not None:
+        if unattended(request) and declared.lower() not in ("none", "versions", "version"):
+            return FAILED, "A bot or renovate/ branch may only declare none or versions. Review other changes in a separate PR."
         as_declared, message = judge(declared, diff)
         return (PASSED if as_declared else FAILED), message
     if not unattended(request):
-        return UNCHECKED, f"nothing declared, nothing checked: {diff.verdict}"
+        return FAILED, f"Missing Rendered diff declaration. Add one line to the pull request description using {FORMS}."
     more = beyond(diff)
     if more:
-        return FAILED, f"{HELD}, but {more}. Look at the diff, then merge it by hand if this is wanted."
+        return FAILED, f"{HELD}, but {more}. Review other changes in a separate PR."
     return PASSED, f"{HELD}: {diff.verdict}"
 
 
-def verdict_line(state, message, request):
+def verdict_line(state, message):
     if state == PASSED:
         return f"**Checked:** {message}"
     if state == FAILED:
         return f"**Check failed:** {message}"
-    if request is None:
-        return ""
-    return "**Not checked:** the description has no `Rendered diff:` line. With one, CI fails when the real diff is another one: `Rendered diff: none`, `Rendered diff: versions` or `Rendered diff: Deployment web, ConfigMap settings`."
+    return ""
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
-        description="Compares two files of rendered manifests object by object. On a pull request it also checks the result against the line 'Rendered diff: ...' of the description, when there is one."
+        description="Compares two files of rendered manifests object by object. On a pull request it also checks the result against the required Rendered diff declaration."
     )
     parser.add_argument("base", help="manifests rendered from the base of the pull request")
     parser.add_argument("head", help="manifests rendered from the pull request")
@@ -245,9 +248,16 @@ def main(argv=None):
     with open(arguments.base, encoding="utf-8") as base, open(arguments.head, encoding="utf-8") as head:
         diff = compare(base.read(), head.read())
     request = pull_request()
+    if request is None and os.environ.get("GITHUB_EVENT_NAME") == "pull_request":
+        parser.error("Missing pull request metadata. Cannot verify the expected changes.")
+    if request is None and not os.environ.get("GITHUB_EVENT_NAME") and "EXPECTED_DIFF" in os.environ:
+        request = {"body": "Rendered diff: " + os.environ["EXPECTED_DIFF"]}
     state, message = outcome(request, diff)
-    line = verdict_line(state, message, request)
+    line = verdict_line(state, message)
     text = markdown(diff) + (f"\n{line}\n" if line else "")
+    sha = ((request or {}).get("head") or {}).get("sha")
+    if sha:
+        text += f"\nCompared for commit `{sha[:12]}`.\n"
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     for path in (summary, arguments.comment):
         if path:

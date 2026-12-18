@@ -119,14 +119,14 @@ class CrdSchemas(unittest.TestCase):
 
 
 class Report(unittest.TestCase):
-    def run_report(self, result, environment=None):
+    def run_report(self, result, expected=None):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory, "result.json")
             path.write_text(result if isinstance(result, str) else json.dumps(result), encoding="utf-8")
             output = io.StringIO()
             with contextlib.redirect_stdout(output), contextlib.redirect_stderr(io.StringIO()):
-                with mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "true", "GITHUB_STEP_SUMMARY": "", **(environment or {})}):
-                    status = schema_check.report(path)
+                with mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "true", "GITHUB_STEP_SUMMARY": ""}):
+                    status = schema_check.report(path, expected)
         return status, output.getvalue()
 
     def test_all_valid_passes_with_a_count(self):
@@ -161,13 +161,14 @@ class Report(unittest.TestCase):
         status, output = self.run_report(result)
         self.assertEqual(status, 1)
         self.assertEqual(output.count("::error title=schema::"), 2)
-        self.assertIn("Additional property templates is not allowed", output)
+        self.assertIn("ReplicationController", output)
+        self.assertNotIn("could not compile schema", output)
 
-    def test_object_without_a_schema_is_a_warning_not_a_failure(self):
+    def test_object_without_a_schema_fails(self):
         result = {"resources": [{"kind": "Middleware", "name": "redirect", "version": "traefik.io/v1alpha1", "status": "statusSkipped", "msg": ""}]}
         status, output = self.run_report(result)
-        self.assertEqual(status, 0)
-        self.assertIn("::warning title=Schema validation::1 rendered object(s) have no schema", output)
+        self.assertEqual(status, 1)
+        self.assertIn("::error title=Schema validation::1 rendered object(s) have no schema", output)
         self.assertIn("Middleware (traefik.io/v1alpha1)", output)
 
     def test_crd_objects_themselves_are_not_validated_and_not_reported(self):
@@ -176,10 +177,33 @@ class Report(unittest.TestCase):
         self.assertEqual(status, 0)
         self.assertNotIn("::warning", output)
 
-    def test_output_that_is_not_a_result_fails(self):
-        status, output = self.run_report("could not open file")
+    def test_empty_or_unreadable_result_fails_without_printing_raw_output(self):
+        for result in ("private diagnostic", {}, [], {"resources": []}, {"resources": [None]}):
+            with self.subTest(result=result):
+                status, output = self.run_report(result)
+                self.assertEqual(status, 1)
+                self.assertIn("kubeconform gave no result", output)
+                self.assertNotIn("private diagnostic", output)
+
+    def test_empty_helm_documents_do_not_count_as_objects_or_replace_missing_results(self):
+        blank = {"filename": "head.yaml", "kind": "", "name": "", "version": "", "status": "", "msg": ""}
+        valid = {"kind": "Service", "name": "web", "status": "statusValid"}
+        result = {"resources": [blank, valid]}
+        self.assertEqual(self.run_report(result, expected=1)[0], 0)
+        self.assertEqual(self.run_report(result, expected=2)[0], 1)
+        self.assertEqual(self.run_report({"resources": [blank]}, expected=0)[0], 1)
+
+    def test_partial_result_fails_even_if_reported_objects_are_valid(self):
+        result = {"resources": [{"kind": "Service", "name": "web", "status": "statusValid"}]}
+        status, output = self.run_report(result, expected=2)
         self.assertEqual(status, 1)
-        self.assertIn("kubeconform gave no result", output)
+        self.assertIn("Expected 2 results, received 1", output)
+
+    def test_missing_or_unknown_status_fails(self):
+        for status in ("", "unvalidated"):
+            with self.subTest(status=status):
+                result = {"resources": [{"kind": "Service", "name": "web", "status": status}]}
+                self.assertEqual(self.run_report(result)[0], 1)
 
 
 if __name__ == "__main__":

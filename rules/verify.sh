@@ -4,64 +4,76 @@ set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$here/tools.sh"
 
-work="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/rules-render"
+work="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/rules-render.XXXXXXXX")" || exit 1
 base="$work/base"
 schemas="$work/schemas"
 catalog='https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
-git worktree remove --force "$base" > /dev/null 2>&1
-rm -rf "$work"
-mkdir -p "$work"
 
-comment() {
-  printf '### Rendered manifests\n\n%s\n' "$1" > "$work/comment.md"
+cleanup() {
+  if [ -d "$base" ]; then
+    git worktree remove --force "$base" > /dev/null 2>&1
+  fi
+  rm -rf -- "$work"
 }
+trap cleanup EXIT
 
-if ! bash -euo pipefail -c "$RENDER" > "$work/head.yaml" 2> "$work/head.log"; then
-  comment "The manifests of the pull request do not render, so there is nothing to compare."
-  fail "Rendered manifests" "the manifests do not render. $(tail -n 3 "$work/head.log" | tr '\n' ' ')"
+comment="$work/comment.md"
+if [ "${GITHUB_EVENT_NAME:-}" = pull_request ] && [ -n "${RUNNER_TEMP:-}" ]; then
+  mkdir -p "$RUNNER_TEMP/rules-render" || exit 1
+  comment="$RUNNER_TEMP/rules-render/comment.md"
+  : > "$comment" || exit 1
 fi
 
-not_compared() {
-  warn "Rendered manifests" "not compared with the base: $1"
-  comment "Not compared with the base: $1"
+comparison_failed() {
+  printf '### Rendered manifests\n\n%s\n' "$1" > "$comment"
   if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-    printf '### Rendered manifests\n\nNot compared with the base: %s\n' "$1" >> "$GITHUB_STEP_SUMMARY"
+    cat "$comment" >> "$GITHUB_STEP_SUMMARY"
   fi
+  fail "Rendered manifests" "$1"
 }
 
+if [ -z "${RENDER:-}" ] || ! bash -euo pipefail -c "$RENDER" > "$work/head.yaml" 2> /dev/null; then
+  comparison_failed "The manifests do not render. Run the render command locally to diagnose it."
+fi
+
 compare() {
-  [ -n "${GITHUB_BASE_REF:-}" ] || return 0
-  local depth=()
-  if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
-    depth=(--depth=1)
+  if [ "${GITHUB_EVENT_NAME:-}" != pull_request ] && [ -z "${GITHUB_BASE_REF:-}${BASE_SHA:-}${EXPECTED_DIFF:-}" ]; then
+    return 0
   fi
-  git fetch --quiet "${depth[@]}" origin "$GITHUB_BASE_REF" || { not_compared "the base branch could not be fetched."; return 0; }
-  git worktree add --quiet --detach "$base" FETCH_HEAD || { not_compared "the base branch could not be checked out."; return 0; }
-  (cd "$base" && bash -euo pipefail -c "$RENDER") > "$work/base.yaml" 2> "$work/base.log" \
-    || { not_compared "the base branch does not render. $(tail -n 3 "$work/base.log" | tr '\n' ' ')"; return 0; }
-  python3 -B "$here/render_diff.py" --comment "$work/comment.md" "$work/base.yaml" "$work/head.yaml"
+  [[ ${BASE_SHA:-} =~ ^[0-9a-f]{40}$ ]] || comparison_failed "Set BASE_SHA to the exact commit to compare against."
+  if ! git cat-file -e "$BASE_SHA^{commit}" 2> /dev/null; then
+    git fetch --quiet --no-tags origin "$BASE_SHA" 2> /dev/null \
+      || comparison_failed "Could not fetch base commit $BASE_SHA. Check repository access and rerun."
+  fi
+  git worktree add --quiet --detach "$base" "$BASE_SHA" 2> /dev/null \
+    || comparison_failed "Could not check out base commit $BASE_SHA."
+  (cd "$base" && bash -euo pipefail -c "$RENDER") > "$work/base.yaml" 2> /dev/null \
+    || comparison_failed "The base commit $BASE_SHA does not render. Run the render command at that commit."
+  python3 -B "$here/render_diff.py" --comment "$comment" "$work/base.yaml" "$work/head.yaml" 2> /dev/null
   local code=$?
   if [ "$code" -eq 3 ]; then
     return 1
   fi
   if [ "$code" -ne 0 ]; then
-    not_compared "the rendered manifests could not be read."
+    comparison_failed "The comparison failed. Check the pull request metadata and both rendered YAML files."
   fi
   return 0
 }
 
 validate() {
-  tool kubeconform "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz" \
+  tool kubeconform "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz" "$KUBECONFORM_SHA256" \
     || fail "Schema validation" "kubeconform ${KUBECONFORM_VERSION} could not be downloaded, so the manifests were not validated."
-  python3 -B "$here/schema_check.py" crds "$work/head.yaml" "$schemas" \
+  python3 -B "$here/schema_check.py" crds "$work/head.yaml" "$schemas" 2> /dev/null \
     || fail "Schema validation" "the CRDs in the rendered manifests could not be turned into schemas."
+  local status=0
   "$TOOL" -strict -verbose -output json -ignore-missing-schemas -skip CustomResourceDefinition \
     -schema-location default \
     -schema-location "$schemas/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json" \
     -schema-location "$catalog" \
-    "$work/head.yaml" > "$work/schema.json" 2> "$work/schema.log"
-  python3 -B "$here/schema_check.py" report "$work/schema.json" \
+    "$work/head.yaml" > "$work/schema.json" 2> /dev/null || status=$?
+  python3 -B "$here/schema_check.py" report "$work/schema.json" "$work/head.yaml" \
     || exit 1
+  [ "$status" -eq 0 ] || fail "Schema validation" "kubeconform exited with status $status. Rerun schema validation."
 }
 
 (compare)

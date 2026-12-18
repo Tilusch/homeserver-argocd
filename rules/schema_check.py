@@ -67,31 +67,41 @@ def problems(resource):
     errors = resource.get("validationErrors") or []
     if errors:
         return "; ".join(f"{error.get('path') or '/'}: {error.get('msg')}" for error in errors)
-    return resource.get("msg") or "no detail given"
+    return "check schema availability and rerun kubeconform locally for details"
 
 
-def sort(result):
+def sort(resources):
     invalid, skipped, valid = [], [], 0
-    for resource in result.get("resources") or []:
-        status = str(resource.get("status") or "").lower()
-        if "invalid" in status or "error" in status:
-            invalid.append(resource)
-        elif "skipped" in status:
+    for resource in resources:
+        status = str(resource.get("status") or "").lower().removeprefix("status")
+        if status == "valid":
+            valid += 1
+        elif status == "skipped":
             if resource.get("kind") != "CustomResourceDefinition":
                 skipped.append(resource)
-        elif "valid" in status:
-            valid += 1
+        else:
+            invalid.append(resource)
     return invalid, skipped, valid
 
 
-def report(path):
-    text = Path(path).read_text(encoding="utf-8")
+def report(path, expected=None):
     try:
-        result = json.loads(text)
-    except json.JSONDecodeError:
-        print(f"::error title=Schema validation::kubeconform gave no result. {text[:300]}")
+        result = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        result = None
+    resources = result.get("resources") if isinstance(result, dict) else None
+    if not isinstance(resources, list) or not resources or not all(isinstance(item, dict) for item in resources):
+        print("::error title=Schema validation::kubeconform gave no result. Check the rendered YAML and rerun.")
         return 1
-    invalid, skipped, valid = sort(result)
+    # kubeconform 0.7 emits a blank record for each empty YAML document between Helm templates.
+    resources = [item for item in resources if any(item.get(k) != "" for k in ("kind", "name", "version", "status", "msg"))]
+    if not resources:
+        print("::error title=Schema validation::No rendered objects to validate.")
+        return 1
+    if expected is not None and len(resources) != expected:
+        print(f"::error title=Schema validation::Expected {expected} results, received {len(resources)}. Rerun kubeconform.")
+        return 1
+    invalid, skipped, valid = sort(resources)
     on_github = os.environ.get("GITHUB_ACTIONS") == "true"
     for resource in invalid:
         message = (
@@ -104,10 +114,8 @@ def report(path):
             print(f"::error title=schema::{escaped}")
     if skipped:
         kinds = sorted({f"{resource.get('kind')} ({resource.get('version')})" for resource in skipped})
-        note = f"{len(skipped)} rendered object(s) have no schema and were not validated: {', '.join(kinds)}"
-        print(f"note: {note}", file=sys.stderr)
-        if on_github:
-            print(f"::warning title=Schema validation::{note}")
+        note = f"{len(skipped)} rendered object(s) have no schema: {', '.join(kinds)}. Supply the CRD or a matching schema."
+        print(f"::error title=Schema validation::{note}" if on_github else f"[schema] {note}")
     verdict = f"{valid} valid, {len(invalid)} invalid, {len(skipped)} without a schema"
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
@@ -117,7 +125,7 @@ def report(path):
         print(f"::notice title=Schema validation::{verdict}")
     else:
         print(f"schemas: {verdict}")
-    return 1 if invalid else 0
+    return 1 if invalid or skipped else 0
 
 
 def main(argv=None):
@@ -130,11 +138,13 @@ def main(argv=None):
     crds.add_argument("directory")
     result = commands.add_parser("report", help="report the JSON result of kubeconform")
     result.add_argument("result")
+    result.add_argument("rendered")
     arguments = parser.parse_args(argv)
     if arguments.command == "crds":
         print(f"schemas: {write_schemas(arguments.rendered, arguments.directory)} taken from the rendered CRDs")
         return 0
-    return report(arguments.result)
+    documents = rendered.documents(Path(arguments.rendered).read_text(encoding="utf-8"))
+    return report(arguments.result, expected=sum(document is not None for document in documents))
 
 
 if __name__ == "__main__":

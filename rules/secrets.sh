@@ -8,7 +8,7 @@ work="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/rules-secrets"
 mkdir -p "$work"
 rm -f "$work/report.json"
 
-tool gitleaks "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" \
+tool gitleaks "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" "$GITLEAKS_SHA256" \
   || fail "Secret scan" "gitleaks ${GITLEAKS_VERSION} could not be downloaded, so the history was not scanned."
 
 if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then

@@ -3,14 +3,16 @@ set -uo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export TOOLS_DIR="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/rules-tools"
-scratch="$(mktemp -d)"
+scratch="$(mktemp -d)" || exit 1
+trap 'rm -rf -- "$scratch"' EXIT
 failed=0
 
 expect() {
   local title="$1" wanted="$2" needle="$3"
   shift 3
   local output status
-  output="$(GITHUB_ACTIONS=false GITHUB_STEP_SUMMARY= GITHUB_BASE_REF= RUNNER_TEMP="$scratch" "$@" 2>&1)"
+  output="$(GITHUB_ACTIONS=false GITHUB_STEP_SUMMARY= GITHUB_EVENT_NAME= GITHUB_EVENT_PATH= \
+    GITHUB_BASE_REF= BASE_SHA= RUNNER_TEMP="$scratch" "$@" 2>&1)"
   status=$?
   if [ "$status" -eq "$wanted" ] && printf '%s' "$output" | grep -q -- "$needle"; then
     echo "ok: $title"
@@ -28,11 +30,30 @@ expect "valid manifests pass the schema validation" 0 "0 invalid" render valid.y
 expect "a field that does not exist in a Deployment fails" 1 "Deployment web" render unknown-field-in-deployment.yaml
 expect "a field that does not exist in a custom resource fails" 1 "Widget one" render unknown-field-in-custom-resource.yaml
 
+failed_validator() {
+  kubeconform() {
+    echo '{"resources":[{"kind":"ConfigMap","name":"web","version":"v1","status":"statusValid"}]}'
+    return 9
+  }
+  export -f kubeconform
+  RENDER="printf 'apiVersion: v1\\nkind: ConfigMap\\nmetadata:\\n  name: web\\n'" bash "$here/verify.sh"
+}
+expect "a nonzero exit fails even with a valid report" 1 "kubeconform exited with status 9" failed_validator
+
 repository="$scratch/repository"
 git init --quiet "$repository"
 echo "name: clean" > "$repository/config.yaml"
 git -C "$repository" add config.yaml
 git -C "$repository" -c user.name=selftest -c user.email=selftest@example.com commit --quiet -m "clean"
+
+compare() {
+  (cd "$repository" && GITHUB_EVENT_NAME=pull_request GITHUB_BASE_REF=main BASE_SHA="$1" \
+    RENDER='cat app.yaml' bash "$here/verify.sh")
+}
+cp "$here/fixtures/valid.yaml" "$repository/app.yaml"
+expect "a pull request needs its exact base commit" 1 "BASE_SHA" compare ""
+expect "a broken base render fails the comparison" 1 "does not render" compare "$(git -C "$repository" rev-parse HEAD)"
+
 scan() {
   (cd "$repository" && bash "$here/secrets.sh")
 }
@@ -45,5 +66,4 @@ echo "name: clean" > "$repository/config.yaml"
 git -C "$repository" -c user.name=selftest -c user.email=selftest@example.com commit --quiet -am "remove it again"
 expect "a token that was committed once fails the secret scan, even after its removal" 1 "possible secret" scan
 
-rm -rf "$scratch"
 exit "$failed"

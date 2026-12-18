@@ -3,8 +3,7 @@ description: Runs the checks of homeserver-argocd on the repository of the workf
 inputs:
   render:
     description: Shell commands that print the rendered manifests. They run from the root of the repository, once on the pull request and once on its base.
-    required: false
-    default: ""
+    required: true
 runs:
   using: composite
   steps:
@@ -18,17 +17,21 @@ runs:
       shell: bash
       run: python3 -B "$GITHUB_ACTION_PATH/check.py" --require-dependencies
     - name: Scan the Git history for secrets
+      id: scan
       if: ${{ !cancelled() }}
       shell: bash
       run: bash "$GITHUB_ACTION_PATH/secrets.sh"
     - name: Validate the rendered manifests and show what the pull request changes
-      if: ${{ !cancelled() && inputs.render != '' }}
+      if: ${{ !cancelled() && steps.scan.outcome == 'success' }}
       shell: bash
       env:
         RENDER: ${{ inputs.render }}
-      run: bash "$GITHUB_ACTION_PATH/verify.sh"
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      run: |
+        : "${RENDER:?Provide the commands that render this repository}"
+        bash "$GITHUB_ACTION_PATH/verify.sh"
     - name: Write the rendered diff into the pull request
-      if: ${{ !cancelled() && inputs.render != '' && github.event_name == 'pull_request' }}
+      if: ${{ !cancelled() && steps.scan.outcome == 'success' && github.event_name == 'pull_request' }}
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}

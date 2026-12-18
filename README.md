@@ -16,18 +16,20 @@ argocd/              # wrapper chart around the upstream argo-cd chart
   values.yaml        # values under `argo-cd:` (non-HA, Traefik ingress, Let's Encrypt cert)
 rules/
   check.py           # checks the rules a program can decide, see Rules
-  secrets.sh         # scans the Git history for secrets (gitleaks), with secret_report.py
+  .yamllint.yaml     # rules for nonempty inline mappings and duplicate keys
+  secrets.sh         # scans the Git history with Gitleaks
+  gitleaks.tmpl      # redacted findings and GitHub annotations
   verify.sh          # renders the manifests, validates them (kubeconform), compares them with the base
   schema_check.py    # turns the rendered CRDs into schemas and reports what kubeconform found
   render_diff.py     # compares the rendered manifests of a pull request with its base and with what its description declares
-  pr_comment.py      # writes that comparison into one comment on the pull request
   rendered.py        # reads rendered manifests for the two programs above
   tools.sh           # the pinned versions of gitleaks and kubeconform
   selftest.sh        # proves in CI that both tools fail on a broken manifest and on a leaked token (fixtures/)
   test_*.py          # the tests of the Python programs
-  requirements.txt   # what the Python programs need (PyYAML)
+  requirements.txt   # pins PyYAML and yamllint
   action.yml         # lets the workflows of every homeserver repo run all of it
 .github/workflows/helm-template.yaml   # CI: lints and renders the chart, runs the rule check
+.github/workflows/report.yaml          # updates the bot's report without checking out PR code
 ```
 
 Each component is a **wrapper Helm chart**. A `Chart.yaml` lists the upstream chart as a dependency, upstream values sit under its key in `values.yaml`, and extra manifests go in `templates/`. Each Application is a single Git source.
@@ -73,6 +75,8 @@ Nothing is set for high availability. The chart's defaults already run one repli
 
 Read [AGENTS.md](AGENTS.md) before editing. Run `python3 rules/check.py --list` to see the checks. Add tests for each new rule and run `python3 -B -m unittest discover -s rules`.
 
+Use existing tools first. Helm lints dependencies with `--with-subcharts`. The checker uses yamllint for mapping style and plain YAML duplicate keys. Helm branches can repeat keys in mutually exclusive blocks. The checker handles template syntax, chart defaults across nested dependencies, README coverage and the expected rendered changes. It checks for Secret manifests in source because upstream charts can generate their own Secrets.
+
 CI checks the source, scans Git history with gitleaks, and validates the rendered manifests. It stops before running the comparison or posting a report if the scan fails. Rotate real credentials immediately. For a false positive, review the reported fingerprint before adding it to `.gitleaksignore`.
 
 Kubeconform validates each object against the Kubernetes schemas, the CRDs in the render, or the public CRD catalog. The CRD definitions themselves are skipped. A missing schema for another kind, incomplete results or a validator error fails the job.
@@ -89,9 +93,11 @@ Bot accounts and `renovate/` branches default to `versions` and may only declare
 
 CI compares against the base commit recorded in the event. If either render or the comparison fails, the job fails. The job summary and pull request comment show object names and changed field paths. Render locally to inspect the values. Check the commit listed in the comment before relying on it.
 
+Only the separate report job gets `pull-requests: write`. It uses Find Comment to locate a report left by the previous checker and Sticky Pull Request Comment to maintain one report. For read-only tokens or long reports, read the full comparison in the template job summary.
+
 ### Local verification
 
-Use Bash, Git, Helm, Python 3 with PyYAML and Mike Farah's yq v4. Install kubeconform and gitleaks locally, or let the scripts download the Linux x86-64 releases and check their SHA-256 hashes. On a trusted branch, inspect the workflow's `render` commands before running them. The same commands run in the working tree and at the base commit.
+Use Bash, Git, Helm, Python 3 and Mike Farah's yq v4. Install kubeconform and Gitleaks locally, or let the scripts download the Linux x86-64 releases and check their SHA-256 hashes. CI always checks the downloads. On a trusted branch, inspect the workflow's `render` commands before running them. The same commands run in the working tree and at the base commit.
 
 From any of the six repository roots, fetch the intended base and select the checker. For a consumer, use a temporary checkout of its exact pin. The Argo CD repo uses its working copy.
 
@@ -99,8 +105,9 @@ From any of the six repository roots, fetch the intended base and select the che
 git fetch origin main
 workflow=.github/workflows/helm-template.yaml
 checker="$PWD"
-pin=$(sed -n 's|.*uses: Tilusch/homeserver-argocd/rules@||p' "$workflow")
-if [ -n "$pin" ]; then
+action=$(yq -r '.jobs.template.steps[] | select(.id == "checks") | .uses' "$workflow")
+if [[ "$action" == *@* ]]; then
+  pin=${action##*@}
   checker=$(mktemp -d)
   git init -q "$checker"
   git -C "$checker" fetch --depth=1 https://github.com/Tilusch/homeserver-argocd.git "$pin"
@@ -142,19 +149,19 @@ These repos use it, each in `.github/workflows/helm-template.yaml`:
 | [homeserver-games](https://github.com/Tilusch/homeserver-games) | every chart under `games/` |
 | [homeserver-cv](https://github.com/Tilusch/homeserver-cv) | the chart in `chart/` |
 
-The commit is written in one place per repo, the `uses:` line of that workflow, and in no README. With the repos cloned next to each other, this shows which commit each one runs:
+The checker and the reusable report workflow use the same commit. With the repos cloned next to each other, list both pins per consumer with:
 
 ```bash
-grep -h 'homeserver-argocd/rules@' ../homeserver-*/.github/workflows/helm-template.yaml
+grep 'uses: Tilusch/homeserver-argocd/' ../homeserver-*/.github/workflows/helm-template.yaml
 ```
 
 `AGENTS.md` is the same file in every repo. The check fails in a repo whose copy differs from the one at its pinned commit.
 
-A change to the checker or to `AGENTS.md` reaches another repo only when its commit moves. Renovate does not move it: it skips an action that is pinned to a bare commit, and the version comment that would turn the updates on is a comment. To move it:
+Renovate tracks the release versions and checksums in `rules/tools.sh` and the two report actions. These updates require review. In each consumer, `# main` tells Renovate which branch to track for both commit pins.
 
 1. Merge the change in this repo.
-2. In the other repo, put the new commit of `main` into the `uses:` line and copy `AGENTS.md` from this repo, in one pull request. Its description says `Rendered diff: none`.
-3. That pull request already runs the new checker, so a passing run means the repo satisfies it.
+2. Check the proposed commit in the consumer's Renovate dashboard before approving an update. The current tip of `main` can be older than a pin from an open pull request.
+3. Review both `uses:` lines together and copy `AGENTS.md` from that commit in the same pull request. Verify that no manifests changed. For a manual update declare `Rendered diff: none`.
 
 A repo that stays on an older commit keeps passing with the older checker. A new repo that uses the action gets a row in the table above.
 

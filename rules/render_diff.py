@@ -108,6 +108,14 @@ def compare(base_text, head_text):
     return diff
 
 
+def fit_comment(text, limit=60000):
+    if len(text) <= limit:
+        return text
+    kept = text[:limit].rpartition("\n")[0] or text[:limit]
+    fence = "\n```" if kept.count("```") % 2 else ""
+    return f"{kept}{fence}\n\nCut off here. The summary of the workflow run has the rest.\n"
+
+
 def markdown(diff):
     if not diff.differing:
         return f"### Rendered manifests\n\nThe pull request renders the same {diff.total} objects as its base. Comments and the order of keys are not compared.\n"
@@ -259,10 +267,12 @@ def main(argv=None):
     if sha:
         text += f"\nCompared for commit `{sha[:12]}`.\n"
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
-    for path in (summary, arguments.comment):
-        if path:
-            with open(path, "a", encoding="utf-8") as target:
-                target.write(text)
+    if summary:
+        with open(summary, "a", encoding="utf-8") as target:
+            target.write(text)
+    if arguments.comment:
+        with open(arguments.comment, "w", encoding="utf-8") as target:
+            target.write(fit_comment(text))
     if os.environ.get("GITHUB_ACTIONS") == "true":
         escaped = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
         level = "error" if state == FAILED else "notice"

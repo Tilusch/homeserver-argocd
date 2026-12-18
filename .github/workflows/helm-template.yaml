@@ -6,10 +6,11 @@ on:
     branches: [main]
 permissions:
   contents: read
-  pull-requests: write
 jobs:
   template:
     runs-on: ubuntu-latest
+    outputs:
+      report: ${{ steps.checks.outputs.report }}
     steps:
       - uses: actions/checkout@v5
       - uses: azure/setup-helm@v4
@@ -22,10 +23,11 @@ jobs:
       - name: Build chart dependencies
         run: helm dependency build ./argocd
       - name: Lint chart
-        run: helm lint ./argocd
+        run: helm lint --with-subcharts ./argocd
       - name: Render chart
         run: helm template argocd ./argocd -n argocd > /dev/null
       - name: Check the rules
+        id: checks
         uses: ./rules
         with:
           render: |
@@ -36,3 +38,11 @@ jobs:
         run: python3 -B -m unittest discover -s rules -v
       - name: Test the checks end to end
         run: bash rules/selftest.sh
+  report:
+    needs: template
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.template.outputs.report != '' }}
+    permissions:
+      pull-requests: write
+    uses: ./.github/workflows/report.yaml
+    with:
+      report: ${{ needs.template.outputs.report }}

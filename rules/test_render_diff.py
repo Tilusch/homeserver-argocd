@@ -267,6 +267,26 @@ class Outcome(unittest.TestCase):
         self.assertEqual(render_diff.outcome({"body": None}, self.REPLICAS)[0], render_diff.FAILED)
 
 
+class CommentSize(unittest.TestCase):
+    def test_short_text_is_kept(self):
+        self.assertEqual(render_diff.fit_comment("### Rendered manifests\n"), "### Rendered manifests\n")
+
+    def test_long_text_is_cut_at_a_line_and_says_so(self):
+        cut = render_diff.fit_comment("line\n" * 100, limit=52)
+        self.assertTrue(cut.startswith("line\nline\n"))
+        self.assertNotIn("lin\n", cut)
+        self.assertIn("Cut off here", cut)
+
+    def test_cut_inside_a_code_block_closes_the_block(self):
+        cut = render_diff.fit_comment("```diff\n" + "+ line\n" * 100, limit=60)
+        self.assertEqual(cut.count("```"), 2)
+        self.assertLess(cut.index("```", 3), cut.index("Cut off here"))
+
+    def test_cut_after_a_code_block_adds_no_fence(self):
+        cut = render_diff.fit_comment("```diff\n+ line\n```\n" + "text\n" * 100, limit=60)
+        self.assertEqual(cut.count("```"), 2)
+
+
 class CommandLine(unittest.TestCase):
     def run_diff(self, base, head, description="absent", request=None):
         with tempfile.TemporaryDirectory() as directory:

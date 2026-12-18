@@ -32,7 +32,7 @@ rules/
 
 Each component is a **wrapper Helm chart**. A `Chart.yaml` lists the upstream chart as a dependency, upstream values sit under its key in `values.yaml`, and extra manifests go in `templates/`. Each Application is a single Git source.
 
-To add an app, put a new `Application` manifest in `apps/`, then commit and push. The root app picks it up.
+To add an app, put a new `Application` manifest in `apps/`, then open a pull request. The root app picks it up after merge.
 
 ## Applications
 
@@ -71,54 +71,56 @@ Nothing is set for high availability. The chart's defaults already run one repli
 
 ## Rules
 
-`AGENTS.md` holds the rules that need judgment. The rules a program can decide are in `rules/check.py`. It reads the YAML files, the Helm templates, the ignore files and the table above, and each finding names the file, the line and what to change.
+Read [AGENTS.md](AGENTS.md) before editing. Run `python3 rules/check.py --list` to see the checks. Add tests for each new rule and run `python3 -B -m unittest discover -s rules`.
+
+CI checks the source, scans Git history with gitleaks, and validates the rendered manifests. It stops before running the comparison or posting a report if the scan fails. Rotate real credentials immediately. For a false positive, review the reported fingerprint before adding it to `.gitleaksignore`.
+
+Kubeconform validates each object against the Kubernetes schemas, the CRDs in the render, or the public CRD catalog. The CRD definitions themselves are skipped. A missing schema for another kind, incomplete results or a validator error fails the job.
+
+### Expected changes
+
+Include one line in the pull request description. Editing the description reruns CI.
+
+- `Rendered diff: none` requires identical objects, ignoring comments and mapping order.
+- `Rendered diff: versions` also allows changes to numeric version tags, commit tags or digests of the same container image, the `helm.sh/chart` and `app.kubernetes.io/version` labels, and hexadecimal `checksum/` annotations. Changes to arguments, resource requests, addresses or arbitrary configuration require review.
+- `Rendered diff: Deployment web, ConfigMap settings` requires exactly those objects to differ. Qualify names with their namespace when needed. Review the changed fields within each object separately.
+
+Bot accounts and `renovate/` branches default to `versions` and may only declare `versions` or `none`. Put intentional changes outside that scope in a separate human-reviewed pull request.
+
+CI compares against the base commit recorded in the event. If either render or the comparison fails, the job fails. The job summary and pull request comment show object names and changed field paths. Render locally to inspect the values. Check the commit listed in the comment before relying on it.
+
+### Local verification
+
+Use Bash, Git, Helm, Python 3 with PyYAML and Mike Farah's yq v4. Install kubeconform and gitleaks locally, or let the scripts download the Linux x86-64 releases and check their SHA-256 hashes. On a trusted branch, inspect the workflow's `render` commands before running them. The same commands run in the working tree and at the base commit.
+
+From any of the six repository roots, fetch the intended base and select the checker. For a consumer, use a temporary checkout of its exact pin. The Argo CD repo uses its working copy.
 
 ```bash
-pip install -r rules/requirements.txt
-```
-```bash
-helm dependency build argocd
-```
-```bash
-python3 rules/check.py
-```
-
-The check compares `argocd/values.yaml` with the defaults of the chart that `helm dependency build` downloads into `argocd/charts/`. Without that download it skips the comparison and says so.
-
-To see the rules, run `python3 rules/check.py --list`. A new rule goes into `rules/check.py` with a test in `rules/test_check.py` and a line in `AGENTS.md`. Run the tests with:
-
-```bash
-python3 -m unittest discover -s rules
+git fetch origin main
+workflow=.github/workflows/helm-template.yaml
+checker="$PWD"
+pin=$(sed -n 's|.*uses: Tilusch/homeserver-argocd/rules@||p' "$workflow")
+if [ -n "$pin" ]; then
+  checker=$(mktemp -d)
+  git init -q "$checker"
+  git -C "$checker" fetch --depth=1 https://github.com/Tilusch/homeserver-argocd.git "$pin"
+  git -C "$checker" checkout -q --detach "$pin"
+fi
 ```
 
-CI (`.github/workflows/helm-template.yaml`) runs the check and its tests on every pull request, after it has linted and rendered the chart. It first adds every chart repository from `Chart.yaml`, because `helm dependency build` only downloads from repositories that Helm knows. In CI a missing download is a failure, not a skip.
-
-CI runs three more verifications. Each one reports in the summary of the run and as an annotation.
-
-- **Secrets:** gitleaks scans the whole Git history. A finding fails the run. If it is real, replace the secret. If it is not one, the message names the line to add to `.gitleaksignore`.
-- **Schemas:** kubeconform validates every rendered object in strict mode, so a field that does not exist fails the run. The schemas of Kubernetes come from kubeconform. The schemas of custom resources are taken from the CRDs in the rendered manifests, so they match the installed version. For a kind whose CRD is not rendered here, the public CRDs catalog is the fallback. An object with no schema anywhere is a warning. The CRD objects themselves are not validated.
-- **Rendered diff:** on a pull request, the manifests are rendered twice, from the pull request and from its base. What differs goes into one comment on the pull request, which every run updates: the objects that are added, removed or changed, with a diff of each changed one. Comments and the order of keys are not compared. The workflow has the permission `pull-requests: write` for this comment and for nothing else.
-
-The description of a pull request can say in one line what the rendered diff should be. The run then fails when it is another one:
-
-- `Rendered diff: none`: nothing differs.
-- `Rendered diff: versions`: existing objects differ only in version numbers, image tags and checksums. Nothing is added or removed.
-- `Rendered diff: Deployment web, ConfigMap settings`: exactly these objects are added, removed or changed. A named object that did not change fails too, which is what a mistyped key looks like.
-
-Without the line nothing is checked, and the comment is there to be read before merging. `AGENTS.md` tells agents to always write the line. Editing a description runs the workflow again.
-
-A pull request that merges by itself has no reader. So one that comes from a bot account or from a `renovate/` branch is held to `versions` when its description declares nothing. Renovate also writes `Rendered diff: versions` into its own pull requests (`prBodyNotes` in `renovate.json`). An update that only moves versions passes and can merge by itself. One that does more fails and waits for a look at the diff.
-
-With `helm`, `kubeconform` and `gitleaks` installed, the same two scripts run locally:
+Install the requirements in your Python environment. Add the chart repositories from the workflow's `Add chart repositories` step if it has one. Set `EXPECTED_DIFF` to the change you intend, for example `none` for a documentation edit.
 
 ```bash
-bash rules/secrets.sh
-```
-```bash
-RENDER='helm template argocd ./argocd -n argocd --include-crds' bash rules/verify.sh
+python3 -m pip install -r "$checker/rules/requirements.txt"
+export RENDER="$(yq -r '.jobs.template.steps[] | select(.name == "Check the rules") | .with.render' "$workflow")"
+BASE_SHA="$(git rev-parse origin/main)" EXPECTED_DIFF=none bash "$checker/rules/verify.sh"
+python3 -B "$checker/rules/check.py" --require-dependencies
+bash "$checker/rules/secrets.sh"
 ```
 
-CI downloads gitleaks and kubeconform in the versions that `rules/tools.sh` pins. Renovate does not track those two yet.
+The render builds the chart dependencies and includes the seven Applications and ApplicationSets in `apps/` for Argo CD. Without `BASE_SHA`, local verification only validates the current render. Run the lint and project tests from the workflow before opening the pull request.
+
+### Shared action
 
 The other homeserver repos run the same checks. `rules/action.yml` makes them one step in their workflows, pinned to one commit of this repo. `render` holds the commands that print that repo's manifests:
 

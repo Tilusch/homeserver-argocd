@@ -57,7 +57,7 @@ When a correction recurs, first check whether an existing tool can prevent it. A
 
 ## Delivery
 
-- Before changing anything, say how the change will be verified and what the rendered diff should show. Put the second part into the pull request description as one line: `Rendered diff: none`, `Rendered diff: versions` (only version numbers, image tags and checksums differ) or `Rendered diff: Deployment web, ConfigMap settings` (exactly these objects differ). CI fails when the real diff is another one.
+- Before changing anything, say how to verify it and what the rendered diff should show. Declare it on one PR line. Use `Rendered diff: none`, `Rendered diff: versions` or exact objects and JSON pointers such as `Rendered diff: Deployment web /spec/replicas, ConfigMap settings`. List every changed field. Use a bare object only for creation or removal.
 - Deliver changes as a pull request on a fresh branch off main.
 - Never push to main, never merge, never deploy. I review and merge myself.
-- Before opening the pull request, run helm dependency build, helm lint, helm template and the rule check, and say what was run.
+- Run the shared `mise` verification task from the README before opening a PR. Report what passed, what failed and which behavior still needs a live check.

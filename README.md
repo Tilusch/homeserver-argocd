@@ -23,10 +23,12 @@ rules/
   schema_check.py    # turns the rendered CRDs into schemas and reports what kubeconform found
   render_diff.py     # compares the rendered manifests of a pull request with its base and with what its description declares
   rendered.py        # reads rendered manifests for the two programs above
-  tools.sh           # the pinned versions of gitleaks and kubeconform
+  mise.toml          # pinned command-line tools and shared verification tasks
+  mise.lock          # release archives and checksums for Linux and macOS
+  smoke/             # read-only Hurl checks for the public HTTP services
   selftest.sh        # proves in CI that both tools fail on a broken manifest and on a leaked token (fixtures/)
   test_*.py          # the tests of the Python programs
-  requirements.txt   # pins PyYAML and yamllint
+  requirements.txt   # pins PyYAML, yamllint, jsonpatch and jsonpointer
   action.yml         # lets the workflows of every homeserver repo run all of it
 .github/workflows/helm-template.yaml   # CI: lints and renders the chart, runs the rule check
 .github/workflows/report.yaml          # updates the bot's report without checking out PR code
@@ -73,7 +75,7 @@ Nothing is set for high availability. The chart's defaults already run one repli
 
 ## Rules
 
-Read [AGENTS.md](AGENTS.md) before editing. Run `python3 rules/check.py --list` to see the checks. Add tests for each new rule and run `python3 -B -m unittest discover -s rules`.
+Read [AGENTS.md](AGENTS.md) before editing. State the expected change and how to check it. Add a regression test for each new rule. The [local verification task](#local-verification) runs the checker tests here as well as the chart checks.
 
 Use existing tools first. Helm lints dependencies with `--with-subcharts`. The checker uses yamllint for mapping style and plain YAML duplicate keys. Helm branches can repeat keys in mutually exclusive blocks. The checker handles template syntax, chart defaults across nested dependencies, README coverage and the expected rendered changes. It checks for Secret manifests in source because upstream charts can generate their own Secrets.
 
@@ -87,56 +89,54 @@ Include one line in the pull request description. Editing the description reruns
 
 - `Rendered diff: none` requires identical objects, ignoring comments and mapping order.
 - `Rendered diff: versions` also allows changes to numeric version tags, commit tags or digests of the same container image, the `helm.sh/chart` and `app.kubernetes.io/version` labels, and hexadecimal `checksum/` annotations. Changes to arguments, resource requests, addresses or arbitrary configuration require review.
-- `Rendered diff: Deployment web, ConfigMap settings` requires exactly those objects to differ. Qualify names with their namespace when needed. Review the changed fields within each object separately.
+- `Rendered diff: Deployment site/web /spec/replicas /spec/template/spec/containers/0/image, ConfigMap settings` requires exactly these two Deployment fields to change and the ConfigMap to be created or removed. List each object once, qualify ambiguous names with the namespace, and separate objects with commas. Bare names only cover additions or removals.
+
+For updates, use the exact space-separated [JSON pointers](https://www.rfc-editor.org/rfc/rfc6901) from the JSON Patch comparison. A slash inside a key becomes `~1`, a tilde becomes `~0`, and spaces and commas become `%20` and `%2C`. For example, a change to the annotation `checksum/config` is `/metadata/annotations/checksum~1config`. Array indices start at zero. Review the actual values locally before accepting a change. CI checks the paths and leaves the intended values to the reviewer.
 
 Bot accounts and `renovate/` branches default to `versions` and may only declare `versions` or `none`. Put intentional changes outside that scope in a separate human-reviewed pull request.
 
 CI compares against the base commit recorded in the event. If either render or the comparison fails, the job fails. The job summary and pull request comment show object names and changed field paths. Render locally to inspect the values. Check the commit listed in the comment before relying on it.
 
-Only the separate report job gets `pull-requests: write`. It uses Find Comment to locate a report left by the previous checker and Sticky Pull Request Comment to maintain one report. For read-only tokens or long reports, read the full comparison in the template job summary.
+Only the separate report job in this workflow gets `pull-requests: write`. Sticky Pull Request Comment maintains one report without a checkout. For read-only tokens or long reports, read the comparison in the template job summary.
 
 ### Local verification
 
-Use Bash, Git, Helm, Python 3 and Mike Farah's yq v4. Install kubeconform and Gitleaks locally, or let the scripts download the Linux x86-64 releases and check their SHA-256 hashes. CI always checks the downloads. On a trusted branch, inspect the workflow's `render` commands before running them. The same commands run in the working tree and at the base commit.
+Use Bash, Git and [mise](https://mise.jdx.dev/) with lockfile v5 support (tested with 2026.12.12). Review the pinned checker, the workflow's `prepare` and `render` commands and any tests before running them. They execute with your local permissions. Use a disposable environment for unfamiliar branches.
 
-From any of the six repository roots, fetch the intended base and select the checker. For a consumer, use a temporary checkout of its exact pin. The Argo CD repo uses its working copy.
+Run from the repository root. Here, set `checker="$PWD"`. In a consumer, use a checkout of the exact commit pinned under `jobs.template` in `.github/workflows/helm-template.yaml`. To fetch that copy with Mike Farah's yq v4, run the following in the consumer.
 
 ```bash
-git fetch origin main
 workflow=.github/workflows/helm-template.yaml
-checker="$PWD"
-action=$(yq -r '.jobs.template.steps[] | select(.id == "checks") | .uses' "$workflow")
-if [[ "$action" == *@* ]]; then
-  pin=${action##*@}
-  checker=$(mktemp -d)
-  git init -q "$checker"
-  git -C "$checker" fetch --depth=1 https://github.com/Tilusch/homeserver-argocd.git "$pin"
-  git -C "$checker" checkout -q --detach "$pin"
-fi
+action=$(yq -er '.jobs.template.steps[] | select(.id == "checks") | .uses' "$workflow")
+pin=${action##*@}
+checker=$(mktemp -d)
+git init -q "$checker"
+git -C "$checker" fetch --depth=1 https://github.com/Tilusch/homeserver-argocd.git "$pin"
+git -C "$checker" checkout -q --detach "$pin"
 ```
 
-Install the requirements in your Python environment. Add the chart repositories from the workflow's `Add chart repositories` step if it has one. Set `EXPECTED_DIFF` to the change you intend, for example `none` for a documentation edit.
+After reviewing the checker, trust its configuration once. Refresh the base before each run. Set `EXPECTED_DIFF` to the part after `Rendered diff:` in your PR. It defaults to `none`.
 
 ```bash
-python3 -m pip install -r "$checker/rules/requirements.txt"
-export RENDER="$(yq -r '.jobs.template.steps[] | select(.name == "Check the rules") | .with.render' "$workflow")"
-BASE_SHA="$(git rev-parse origin/main)" EXPECTED_DIFF=none bash "$checker/rules/verify.sh"
-python3 -B "$checker/rules/check.py" --require-dependencies
-bash "$checker/rules/secrets.sh"
+mise trust "$checker/rules/mise.toml"
+git fetch origin main
+EXPECTED_DIFF=none mise -C "$checker/rules" run --locked verify
 ```
 
-The render builds the chart dependencies and includes the seven Applications and ApplicationSets in `apps/` for Argo CD. Without `BASE_SHA`, local verification only validates the current render. Run the lint and project tests from the workflow before opening the pull request.
+The task uses actionlint, Gitleaks, Helm, the source checks, kubeconform and the rendered comparison. It reads the same chart commands as CI and uses uv for Python dependencies. Helm reads the repository URLs in each wrapper's `Chart.yaml`. The Argo CD render includes the seven files in `apps/`. Set `BASE_SHA` to a full commit ID to override `origin/main`. Run the separate [service checks](#check) after sync.
 
 ### Shared action
 
 The other homeserver repos run the same checks. `rules/action.yml` makes them one step in their workflows, pinned to one commit of this repo. `render` holds the commands that print that repo's manifests:
 
 ```yaml
-- uses: Tilusch/homeserver-argocd/rules@<commit>
+- id: checks
+  uses: Tilusch/homeserver-argocd/rules@<commit>
   with:
+    prepare: mise -C "$RULES" run lint .
     render: |
       helm dependency build . > /dev/null
-      helm template dex . -n dex
+      helm template dex . -n dex --include-crds
 ```
 
 These repos use it, each in `.github/workflows/helm-template.yaml`:
@@ -157,7 +157,7 @@ grep 'uses: Tilusch/homeserver-argocd/' ../homeserver-*/.github/workflows/helm-t
 
 `AGENTS.md` is the same file in every repo. The check fails in a repo whose copy differs from the one at its pinned commit.
 
-Renovate tracks the release versions and checksums in `rules/tools.sh` and the two report actions. These updates require review. In each consumer, `# main` tells Renovate which branch to track for both commit pins.
+Renovate's mise manager tracks the tools in `rules/mise.toml`. Review the versions, sources and SHA-256 checksums in `rules/mise.lock` together. To refresh all four platforms, run `mise -C rules lock -p linux-arm64,linux-x64,macos-arm64,macos-x64`. When upgrading mise itself, verify the extracted Linux x64 binary and update both `version` and `sha256` in `rules/action.yml`. In each consumer, `# main` tells Renovate which branch to track for both commit pins.
 
 1. Merge the change in this repo.
 2. Check the proposed commit in the consumer's Renovate dashboard before approving an update. The current tip of `main` can be older than a pin from an open pull request.
@@ -234,6 +234,23 @@ Argo CD only reads Secrets that carry the `part-of=argocd` label.
 To give more people access, add lines to `configs.rbac.policy.csv`, for example `g, someone@example.com, role:readonly`.
 
 ## Check
+
+Check the affected service before and after a rollout. Match the `REVISION` in the first command to the intended commit. A healthy old release can still pass every HTTP check.
+
+```bash
+kubectl -n argocd get applications -o custom-columns=NAME:.metadata.name,REVISION:.status.sync.revision,SYNC:.status.sync.status,HEALTH:.status.health.status
+mise -C rules run --locked smoke
+```
+
+Hurl sends five unauthenticated HTTPS requests. Run it manually from a reviewed checkout. Add `-- --report-junit "$PWD/smoke.xml"` to record pass/fail and timings per service. Keep that evidence with the revision, the user action you checked and any regression. PR jobs never probe the live services.
+
+| What a user does | Automated signal | What to confirm after sync |
+|---|---|---|
+| Open the website | The health probe returns `ok` and the homepage serves HTML with the expected title | Open the changed page and check the expected content. |
+| Sign in to Argo CD | Argo CD answers `/healthz` and Dex publishes the intended issuer and login endpoints | Sign in with GitHub and open an Application. |
+| Inspect monitoring | Grafana reports a healthy database | Open the affected dashboard and check for fresh samples. |
+| Reach a service over TLS | Hurl verifies the four HTTPS hosts | Check both ClusterIssuers and the affected certificate below. |
+| Join a game | Run `kubectl -n <game> rollout status deployment/<game>` for the affected server | Join with a client and check that the expected world and mods load. |
 
 ```bash
 kubectl -n argocd get applications

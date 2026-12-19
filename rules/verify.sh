@@ -2,7 +2,11 @@
 set -uo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-. "$here/tools.sh"
+
+fail() {
+  echo "::error title=$1::$2"
+  exit 1
+}
 
 work="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/rules-render.XXXXXXXX")" || exit 1
 base="$work/base"
@@ -61,12 +65,11 @@ compare() {
 }
 
 validate() {
-  tool kubeconform "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz" "$KUBECONFORM_SHA256" \
-    || fail "Schema validation" "kubeconform ${KUBECONFORM_VERSION} could not be downloaded, so the manifests were not validated."
+  command -v kubeconform >/dev/null || fail "Schema validation" "Missing kubeconform. Run the shared mise verify task."
   python3 -B "$here/schema_check.py" crds "$work/head.yaml" "$schemas" 2> /dev/null \
     || fail "Schema validation" "the CRDs in the rendered manifests could not be turned into schemas."
   local status=0
-  "$TOOL" -strict -verbose -output json -skip CustomResourceDefinition \
+  kubeconform -strict -verbose -output json -skip CustomResourceDefinition \
     -schema-location default \
     -schema-location "$schemas/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json" \
     -schema-location "$catalog" \

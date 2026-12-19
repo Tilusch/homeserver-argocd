@@ -2,7 +2,6 @@
 set -uo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-export TOOLS_DIR="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/rules-tools"
 scratch="$(mktemp -d)" || exit 1
 trap 'rm -rf -- "$scratch"' EXIT
 failed=0

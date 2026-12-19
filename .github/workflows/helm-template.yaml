@@ -12,24 +12,15 @@ jobs:
     outputs:
       report: ${{ steps.checks.outputs.report }}
     steps:
-      - uses: actions/checkout@v5
-      - uses: azure/setup-helm@v4
-      - name: Add chart repositories
-        run: |
-          i=0
-          for url in $(yq -r '.dependencies[].repository' ./argocd/Chart.yaml | sort -u); do
-            i=$((i+1)); helm repo add "dep$i" "$url"
-          done
-      - name: Build chart dependencies
-        run: helm dependency build ./argocd
-      - name: Lint chart
-        run: helm lint --with-subcharts ./argocd
-      - name: Render chart
-        run: helm template argocd ./argocd -n argocd > /dev/null
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - name: Check the rules
         id: checks
         uses: ./rules
         with:
+          prepare: mise -C "$RULES" run lint ./argocd
           render: |
             helm dependency build ./argocd > /dev/null
             helm template argocd ./argocd -n argocd --include-crds

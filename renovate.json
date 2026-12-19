@@ -5,22 +5,6 @@
   "schedule": ["before 7am on monday"],
   "labels": ["dependencies"],
   "prBodyNotes": ["Rendered diff: versions"],
-  "customManagers": [
-    {
-      "customType": "regex",
-      "managerFilePatterns": ["/^rules\\/tools\\.sh$/"],
-      "matchStrings": ["KUBECONFORM_VERSION=\"(?<currentValue>v[0-9.]+)\"\\s+KUBECONFORM_SHA256=\"(?<currentDigest>[a-f0-9]{64})\""],
-      "depNameTemplate": "yannh/kubeconform",
-      "datasourceTemplate": "github-release-attachments"
-    },
-    {
-      "customType": "regex",
-      "managerFilePatterns": ["/^rules\\/tools\\.sh$/"],
-      "matchStrings": ["GITLEAKS_RELEASE=\"(?<currentValue>v[0-9.]+)\"\\s+GITLEAKS_SHA256=\"(?<currentDigest>[a-f0-9]{64})\""],
-      "depNameTemplate": "gitleaks/gitleaks",
-      "datasourceTemplate": "github-release-attachments"
-    }
-  ],
   "packageRules": [
     {
       "description": "Group each wrapper chart's Helm dependency bumps into one PR",
@@ -45,8 +29,13 @@
       "automerge": true
     },
     {
-      "description": "Review updates to the verification binaries and the action that posts reports",
-      "matchDepNames": ["yannh/kubeconform", "gitleaks/gitleaks", "marocchino/sticky-pull-request-comment", "peter-evans/find-comment"],
+      "description": "Review changes to the verification tools and their locked checksums",
+      "matchManagers": ["mise"],
+      "automerge": false
+    },
+    {
+      "description": "Review updates to the tool installer and the action that posts reports",
+      "matchDepNames": ["jdx/mise", "jdx/mise-action", "marocchino/sticky-pull-request-comment"],
       "automerge": false
     }
   ]

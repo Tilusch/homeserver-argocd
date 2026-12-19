@@ -5,6 +5,10 @@ import os
 import re
 import sys
 from dataclasses import dataclass, field
+from urllib.parse import quote
+
+from jsonpatch import JsonPatch
+from jsonpointer import JsonPointer
 
 import rendered
 
@@ -19,9 +23,9 @@ VERSION = r"v?[0-9]+(?:\.[0-9]+)+(?:[-+_][0-9A-Za-z._-]+)?"
 IMAGE = re.compile(rf"([^@\s]+?)(?::(?:{VERSION}|sha-[0-9a-f]{{7,40}})|@sha256:[0-9a-f]{{64}})")
 CHART = re.compile(rf"(.+?)-({VERSION})")
 TEMPLATES = ((), ("spec", "template"), ("spec", "jobTemplate", "spec", "template"))
-DECLARATION = re.compile(r"(?im)^[ \t>*_`-]*rendered diff[ \t*_`]*:[ \t*_`]*(.*?)[ \t*_`.\r]*$")
+DECLARATION = re.compile(r"(?im)^[ \t>*_`-]*rendered diff[ \t*_`]*:[ \t*_`]*(.*?)[ \t*`\r]*$")
 FORMS = (
-    '"Rendered diff: none", "Rendered diff: versions" or "Rendered diff: Deployment web, ConfigMap settings"'
+    '"Rendered diff: none", "Rendered diff: versions" or "Rendered diff: Deployment web /spec/replicas, ConfigMap settings"'
 )
 
 
@@ -73,35 +77,29 @@ def only_a_version(base, head, path):
                 old, new = CHART.fullmatch(base), CHART.fullmatch(head)
                 return bool(old and new and old[1] == new[1])
     if (len(path) >= 4 and path[:-4] in TEMPLATES and path[-4] == "spec"
-            and path[-3] in ("containers", "initContainers") and isinstance(path[-2], int) and path[-1] == "image"):
+            and path[-3] in ("containers", "initContainers") and path[-2].isdecimal() and path[-1] == "image"):
         old, new = IMAGE.fullmatch(base), IMAGE.fullmatch(head)
         return bool(old and new and old[1] == new[1])
     return False
 
 
-def changes(base, head, path=()):
-    if isinstance(base, dict) and isinstance(head, dict):
-        for key in sorted(set(base) | set(head), key=str):
-            if key not in base or key not in head:
-                yield path + (key,), False
-            else:
-                yield from changes(base[key], head[key], path + (key,))
-    elif isinstance(base, list) and isinstance(head, list):
-        if len(base) != len(head):
-            yield path, False
-        else:
-            for index, (old, new) in enumerate(zip(base, head)):
-                yield from changes(old, new, path + (index,))
-    elif type(base) is not type(head) or base != head:
-        yield path, only_a_version(base, head, path)
+def changes(base, head):
+    # Disable moves so both the removed and added paths must be reviewed.
+    patch = JsonPatch.from_diff(base, head, optimization=False)
+    for op in sorted(patch.patch, key=lambda op: op["path"]):
+        pointer = JsonPointer(op["path"])
+        path = tuple(pointer.parts)
+        version = op["op"] == "replace" and only_a_version(pointer.resolve(base, None), op["value"], path)
+        if version and path[-1] == "image":
+            version = isinstance(JsonPointer.from_parts(path[:-2]).resolve(base, None), list)
+        yield quote(pointer.path), version
 
 
 def compare(base_text, head_text):
     base, head = objects(base_text), objects(head_text)
     diff = Diff(total=len(head), added=sorted(set(head) - set(base)), removed=sorted(set(base) - set(head)))
     for key in sorted(set(base) & set(head)):
-        for path, version in changes(base[key], head[key]):
-            field_name = ".".join(map(str, path))
+        for field_name, version in changes(base[key], head[key]):
             diff.changed.setdefault(key, []).append(field_name)
             if not version:
                 diff.beyond_versions.setdefault(key, []).append(field_name)
@@ -146,7 +144,10 @@ def declaration(description):
     matches = DECLARATION.findall(description or "")
     if len(matches) > 1:
         raise ValueError("Keep exactly one Rendered diff declaration in the pull request description.")
-    return matches[0].strip() if matches else None
+    if not matches:
+        return None
+    value = matches[0].strip()
+    return value if re.search(r"\s/", value) else value.rstrip("._")
 
 
 def identity(key):
@@ -158,9 +159,9 @@ def identity(key):
 def declared_objects(declared):
     for item in declared.split(","):
         words = item.replace("`", " ").split()
-        if len(words) == 2:
-            namespace, _, name = words[-1].rpartition("/")
-            yield words[0], namespace or None, name
+        if len(words) >= 2 and all(path.startswith("/") for path in words[2:]):
+            namespace, _, name = words[1].rpartition("/")
+            yield (words[0], namespace or None, name), sorted(words[2:])
 
 
 def matches(wanted, key):
@@ -190,9 +191,18 @@ def judge(declared, diff):
         return True, f"as declared (versions): {diff.verdict}"
     wanted = list(declared_objects(declared))
     if len(wanted) != len(declared.split(",")):
-        return False, f'the line "Rendered diff: {declared}" is none of the known forms: {FORMS}.'
-    unexpected = [key for key in diff.differing if not any(matches(item, key) for item in wanted)]
-    unchanged = [f"{kind} {name}" for kind, namespace, name in wanted if not any(matches((kind, namespace, name), key) for key in diff.differing)]
+        return False, f"Unrecognized Rendered diff declaration. Use {FORMS}."
+    expected = {}
+    unchanged = []
+    for item, fields in wanted:
+        keys = [key for key in diff.differing if matches(item, key)]
+        if not keys:
+            unchanged.append(f"{quote(item[0])} {quote(item[2])}")
+        elif len(keys) != 1 or keys[0] in expected:
+            return False, "Ambiguous or duplicate object. Include the namespace and list each object once."
+        else:
+            expected[keys[0]] = fields
+    unexpected = [key for key in diff.differing if key not in expected]
     if unexpected or unchanged:
         parts = []
         if unexpected:
@@ -200,6 +210,13 @@ def judge(declared, diff):
         if unchanged:
             parts.append(f"declared but the same as before: {', '.join(unchanged[:8])}")
         return False, f"the rendered diff is not the declared one. {'; '.join(parts)}. A declared object that did not change often means a mistyped key."
+    for key, fields in expected.items():
+        actual = diff.changed.get(key, [])
+        if fields != actual:
+            if not actual:
+                return False, f"{key} was added or removed. Declare just its kind and name."
+            return False, (f"Declared fields differ for {key}. Review the actual JSON pointers and fix any unintended change. "
+                           f"Changed paths (up to 8 shown): {' '.join(actual[:8])}")
     return True, f"as declared ({declared}): {diff.verdict}"
 
 

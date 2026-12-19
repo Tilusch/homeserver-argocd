@@ -689,13 +689,14 @@ def values_findings(root, name, chart_dir, defaults, names, tables, notes):
             )
 
 
-def agents_findings(root, canonical, notes):
+def agents_findings(root, canonical):
     if canonical is None:
         return
     canonical = Path(canonical)
     mine = root / "AGENTS.md"
     if not canonical.is_file():
-        notes.append(f"AGENTS.md: skipped, {canonical} is missing, so AGENTS.md cannot be compared with it.")
+        yield Finding("AGENTS.md", 1, 1, "agents-file",
+                      "The shared AGENTS.md is missing. Restore it in the repository that holds the checker.")
         return
     source = "the AGENTS.md next to rules/check.py, in the repository that holds the checker"
     if not mine.is_file():
@@ -737,7 +738,7 @@ def values_files(names, chart_dirs):
 def check(root, require_dependencies=False, canonical_agents=None):
     root = Path(root)
     notes = []
-    findings = list(agents_findings(root, canonical_agents, notes))
+    findings = list(agents_findings(root, canonical_agents))
     all_names = repository_files(root)
     chart_dirs = chart_directories(all_names)
     names = [name for name in all_names if not is_vendored(name, chart_dirs)]

@@ -635,11 +635,14 @@ class AgentsCopy(RepositoryTest):
         findings, notes = check.check(root, canonical_agents=root / "AGENTS.md")
         self.assertEqual((findings, notes), ([], []))
 
-    def test_missing_original_is_a_note_not_a_finding(self):
+    def test_missing_original_blocks_the_check_even_in_the_shared_repository(self):
         root = self.repository({"AGENTS.md": self.RULES_TEXT})
         findings, notes = check.check(root, canonical_agents=root / "elsewhere" / "AGENTS.md")
-        self.assertEqual(findings, [])
-        self.assertEqual(len(notes), 1)
+        self.assertEqual([finding.rule for finding in findings], ["agents-file"])
+        self.assertEqual(notes, [])
+        empty = self.repository({"README.md": ""})
+        findings, _ = check.check(empty, canonical_agents=empty / "AGENTS.md")
+        self.assertEqual([finding.rule for finding in findings], ["agents-file"])
 
 
 class CommandLine(RepositoryTest):

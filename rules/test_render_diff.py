@@ -68,7 +68,7 @@ spec:
         verdict, markdown = render_diff.report(BASE, BASE.replace("replicas: 1", "replicas: 2"))
         self.assertEqual(verdict, "1 changed, 0 added, 0 removed, of 2 rendered objects")
         self.assertIn("**Changed (more than versions): `Deployment site/web`**", markdown)
-        self.assertIn("spec.replicas", markdown)
+        self.assertIn("/spec/replicas", markdown)
         self.assertNotIn("replicas:", markdown)
         self.assertNotIn("Service site/web", markdown)
 
@@ -150,12 +150,12 @@ class VersionsOnly(unittest.TestCase):
 
     def test_new_argument_is_more_than_a_version(self):
         diff = render_diff.compare(bumped(), bumped(app="v3.6.5", extra="            - --new-flag\n"))
-        self.assertEqual(diff.beyond_versions, {"Deployment site/web": ["spec.template.spec.containers.0.args"]})
+        self.assertEqual(diff.beyond_versions, {"Deployment site/web": ["/spec/template/spec/containers/0/args/1"]})
 
     def test_changed_number_and_new_key_are_more_than_versions(self):
         head = bumped().replace("replicas: 1", "replicas: 2").replace("    app.kubernetes.io/version: v3.6.4\n", "    app.kubernetes.io/version: v3.6.4\n    tier: front\n")
         diff = render_diff.compare(bumped(), head)
-        self.assertEqual(diff.beyond_versions, {"Deployment site/web": ["metadata.labels.tier", "spec.replicas"]})
+        self.assertEqual(diff.beyond_versions, {"Deployment site/web": ["/metadata/labels/tier", "/spec/replicas"]})
 
     def test_different_text_with_the_same_version_is_more_than_a_version(self):
         head = bumped().replace("ghcr.io/example/web:v3.6.4", "ghcr.io/other/web:v3.6.4")
@@ -173,6 +173,11 @@ class Declaration(unittest.TestCase):
     def test_description_without_the_line_declares_nothing(self):
         self.assertIsNone(render_diff.declaration("This renders differently, trust me."))
         self.assertIsNone(render_diff.declaration(None))
+
+    def test_a_pointer_can_end_in_punctuation(self):
+        for key in ["api_", "config."]:
+            line = f"ConfigMap settings /data/{key}"
+            self.assertEqual(render_diff.declaration(f"Rendered diff: `{line}`"), line)
 
 
 class Judge(unittest.TestCase):
@@ -196,12 +201,12 @@ class Judge(unittest.TestCase):
     def test_versions_fails_when_more_changes_or_an_object_appears(self):
         as_declared, message = render_diff.judge("versions", self.REPLICAS)
         self.assertFalse(as_declared)
-        self.assertIn("Deployment site/web at spec.replicas", message)
+        self.assertIn("Deployment site/web at /spec/replicas", message)
         self.assertFalse(self.ok("versions", self.ADDED))
 
     def test_named_objects_have_to_be_exactly_the_ones_that_differ(self):
-        self.assertTrue(self.ok("Deployment web", self.REPLICAS))
-        self.assertTrue(self.ok("Deployment site/web", self.REPLICAS))
+        self.assertTrue(self.ok("Deployment web /spec/replicas", self.REPLICAS))
+        self.assertTrue(self.ok("Deployment site/web /spec/replicas", self.REPLICAS))
         self.assertTrue(self.ok("`ConfigMap settings`", self.ADDED))
         self.assertFalse(self.ok("Deployment other/web", self.REPLICAS))
         self.assertFalse(self.ok("Service web", self.REPLICAS))
@@ -219,6 +224,44 @@ class Judge(unittest.TestCase):
 
     def test_line_in_no_known_form_fails(self):
         self.assertFalse(self.ok("whatever", self.SAME))
+
+    def test_update_must_name_exactly_the_changed_fields_of_each_object(self):
+        declared = "Deployment web /spec/replicas"
+        self.assertTrue(self.ok(declared, self.REPLICAS))
+        self.assertFalse(self.ok("Deployment web", self.REPLICAS))
+        self.assertFalse(self.ok(declared + " /spec/template", self.REPLICAS))
+        head = BASE.replace("replicas: 1", "replicas: 2").replace("nginx:1.27", "nginx:1.28")
+        diff = render_diff.compare(BASE, head)
+        image = "/spec/template/spec/containers/0/image"
+        self.assertFalse(self.ok(declared, diff))
+        self.assertIn(image, render_diff.judge(declared, diff)[1])
+        self.assertTrue(self.ok(f"Deployment site/web {image} /spec/replicas", diff))
+        self.assertFalse(self.ok("Deployment site/web /spec", diff))
+        self.assertFalse(self.ok("ConfigMap settings /data", self.ADDED))
+        self.assertFalse(self.ok("ConfigMap settings, ConfigMap settings", self.ADDED))
+
+    def test_one_name_cannot_approve_two_namespaces(self):
+        two = BASE + "---\n" + BASE.replace("namespace: site", "namespace: test")
+        diff = render_diff.compare(two, two.replace("replicas: 1", "replicas: 2"))
+        self.assertFalse(self.ok("Deployment web /spec/replicas", diff))
+        self.assertTrue(self.ok("Deployment site/web /spec/replicas, Deployment test/web /spec/replicas", diff))
+
+    def test_pointers_preserve_keys_containing_slashes_dots_spaces_and_tildes(self):
+        base = "kind: ConfigMap\nmetadata:\n  name: settings\ndata:\n  'a.b/c~d, e': before\n"
+        diff = render_diff.compare(base, base.replace("before", "after"))
+        self.assertTrue(self.ok("ConfigMap settings /data/a.b~1c~0d%2C%20e", diff))
+        self.assertFalse(self.ok("ConfigMap settings /data/a/b/c", diff))
+
+    def test_changing_an_entry_and_adding_another_checks_both(self):
+        head = BASE.replace("port: 80", "port: 81\n    - port: 82")
+        diff = render_diff.compare(BASE, head)
+        self.assertFalse(self.ok("Service web /spec/ports/1", diff))
+        self.assertTrue(self.ok("Service web /spec/ports/0/port /spec/ports/1", diff))
+
+    def test_plain_iso_date_in_a_configmap_is_a_string(self):
+        base = "kind: ConfigMap\nmetadata:\n  name: settings\ndata:\n  date: 2026-01-01\n"
+        self.assertTrue(self.ok("none", render_diff.compare(base, base.replace("2026-01-01", "'2026-01-01'"))))
+        self.assertTrue(self.ok("ConfigMap settings /data/date", render_diff.compare(base, base.replace("2026", "2027"))))
 
 
 class Outcome(unittest.TestCase):
@@ -244,7 +287,7 @@ class Outcome(unittest.TestCase):
 
     def test_person_who_declares_is_checked(self):
         self.assertEqual(render_diff.outcome({**self.PERSON, "body": "Rendered diff: none"}, self.REPLICAS)[0], render_diff.FAILED)
-        self.assertEqual(render_diff.outcome({**self.PERSON, "body": "Rendered diff: Deployment web"}, self.REPLICAS)[0], render_diff.PASSED)
+        self.assertEqual(render_diff.outcome({**self.PERSON, "body": "Rendered diff: Deployment web /spec/replicas"}, self.REPLICAS)[0], render_diff.PASSED)
 
     def test_bot_that_declares_nothing_is_held_to_versions(self):
         state, message = render_diff.outcome({**self.BOT, "body": "Updates the chart."}, self.BUMP)
@@ -252,7 +295,7 @@ class Outcome(unittest.TestCase):
         self.assertIn("held to versions", message)
         state, message = render_diff.outcome({**self.BOT, "body": None}, self.REPLICAS)
         self.assertEqual(state, render_diff.FAILED)
-        self.assertIn("Deployment site/web at spec.replicas", message)
+        self.assertIn("Deployment site/web at /spec/replicas", message)
 
     def test_renovate_branch_of_a_person_is_held_to_versions(self):
         request = {"user": {"type": "User"}, "head": {"ref": "renovate/argo-cd-10.x"}, "body": ""}
@@ -260,6 +303,8 @@ class Outcome(unittest.TestCase):
         self.assertEqual(render_diff.outcome(request, self.SAME)[0], render_diff.PASSED)
 
     def test_a_bot_may_narrow_but_never_expand_the_allowed_changes(self):
+        exact = {**self.BOT, "body": "Rendered diff: Deployment web /spec/replicas"}
+        self.assertEqual(render_diff.outcome(exact, self.REPLICAS)[0], render_diff.FAILED)
         self.assertEqual(render_diff.outcome({**self.BOT, "body": "Rendered diff: Deployment web"}, self.REPLICAS)[0], render_diff.FAILED)
         self.assertEqual(render_diff.outcome({**self.BOT, "body": "Rendered diff: none"}, self.BUMP)[0], render_diff.FAILED)
 
@@ -331,20 +376,20 @@ class CommandLine(unittest.TestCase):
         self.assertEqual(status, render_diff.NOT_AS_DECLARED)
         self.assertIn("::error title=Rendered manifests::declared none, but 1 changed", output)
         self.assertIn("**Check failed:** declared none", self.comment)
-        self.assertIn("spec.replicas", self.comment)
+        self.assertIn("/spec/replicas", self.comment)
 
     def test_missing_declaration_fails_and_shows_changed_fields(self):
         status, output = self.run_diff(BASE, BASE.replace("replicas: 1", "replicas: 2"), None)
         self.assertEqual(status, render_diff.NOT_AS_DECLARED)
         self.assertIn("Missing Rendered diff declaration", output)
-        self.assertIn("spec.replicas", self.comment)
+        self.assertIn("/spec/replicas", self.comment)
 
     def test_neither_report_nor_annotation_contains_rendered_values(self):
         for kind in ("Secret", "ConfigMap"):
             base = f"kind: {kind}\nmetadata:\n  name: settings\ndata:\n  config: old-sentinel\n  other: nearby-sentinel\n"
             status, output = self.run_diff(base, base.replace("old-sentinel", "new-sentinel"), "Rendered diff: versions")
             self.assertEqual(status, render_diff.NOT_AS_DECLARED)
-            self.assertIn("data.config", self.comment)
+            self.assertIn("/data/config", self.comment)
             self.assertNotIn("sentinel", self.comment + output)
 
     def test_bot_pull_request_that_changes_more_than_versions_fails(self):

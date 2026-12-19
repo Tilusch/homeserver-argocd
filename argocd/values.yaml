@@ -4,7 +4,6 @@ argo-cd:
 
   configs:
     params:
-      # Traefik terminates TLS, so argocd-server serves plain HTTP behind it.
       server.insecure: true
     cm:
       application.resourceTrackingMethod: annotation
@@ -19,8 +18,6 @@ argo-cd:
       policy.csv: |
         g, trash4til@gmail.com, role:admin
 
-  # Single node, no HA: the chart's defaults already run one replica of each component, without
-  # redis-ha and without autoscaling, so nothing is set for that.
   server:
     ingress:
       enabled: true
@@ -29,6 +26,5 @@ argo-cd:
         cert-manager.io/cluster-issuer: letsencrypt-prod
       tls: true
 
-  # The bundled Dex is off: Argo CD logs in through the standalone Dex (see oidc.config).
   dex:
     enabled: false

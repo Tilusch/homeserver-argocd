@@ -1,6 +1,7 @@
 name: helm-template
 on:
   pull_request:
+    types: [opened, synchronize, reopened, edited]
   push:
     branches: [main]
 permissions:
@@ -8,17 +9,31 @@ permissions:
 jobs:
   template:
     runs-on: ubuntu-latest
+    outputs:
+      report: ${{ steps.checks.outputs.report }}
     steps:
-      - uses: actions/checkout@v5
-      - uses: azure/setup-helm@v4
-      - name: Add chart repositories
-        # `helm dependency build` only downloads from repos known to Helm; add every repo listed in Chart.yaml
-        run: |
-          i=0
-          for url in $(yq -r '.dependencies[].repository' ./argocd/Chart.yaml | sort -u); do
-            i=$((i+1)); helm repo add "dep$i" "$url"
-          done
-      - name: Build chart dependencies
-        run: helm dependency build ./argocd
-      - name: Render chart
-        run: helm template argocd ./argocd -n argocd > /dev/null
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the rules
+        id: checks
+        uses: ./rules
+        with:
+          prepare: mise -C "$RULES" run lint ./argocd
+          render: |
+            helm dependency build ./argocd > /dev/null
+            helm template argocd ./argocd -n argocd --include-crds
+            for f in apps/*.yaml; do echo ---; cat "$f"; echo; done
+      - name: Test the rule checker
+        run: python3 -B -m unittest discover -s rules -v
+      - name: Test the checks end to end
+        run: bash rules/selftest.sh
+  report:
+    needs: template
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.template.outputs.report != '' }}
+    permissions:
+      pull-requests: write
+    uses: ./.github/workflows/report.yaml
+    with:
+      report: ${{ needs.template.outputs.report }}

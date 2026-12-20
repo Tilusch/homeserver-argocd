@@ -1,0 +1,52 @@
+name: Renovate lookup
+on:
+  workflow_call:
+  pull_request:
+    paths:
+      - '.github/workflows/**'
+      - 'renovate.json'
+      - 'argocd/Chart.*'
+      - 'rules/action.yml'
+      - 'rules/mise.*'
+      - 'rules/requirements.txt'
+      - 'rules/renovate_lookup.py'
+      - 'rules/test_renovate_lookup.py'
+  schedule:
+    - cron: '37 2 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  lookup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out the repository being scanned
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: source
+          persist-credentials: false
+      - name: Load the report checker from the same revision as this workflow
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # actionlint 1.7.12 predates the job.workflow_* properties.
+          repository: ${{ fromJSON(toJSON(job)).workflow_repository }}
+          ref: ${{ fromJSON(toJSON(job)).workflow_sha || 'missing-workflow-sha' }}
+          path: checker
+          sparse-checkout: rules/renovate_lookup.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Resolve dependencies without creating branches or PRs
+        working-directory: source
+        shell: bash
+        env:
+          GITHUB_COM_TOKEN: ${{ github.token }}
+        run: |
+          # Keep the global config outside the checkout. Read renovate.json as repository config.
+          echo '{}' > "$RUNNER_TEMP/global.json"
+          docker run --rm -v "$PWD:/repo:ro" -w /repo \
+            -v "$RUNNER_TEMP/global.json:/tmp/global.json:ro" -e RENOVATE_CONFIG_FILE=/tmp/global.json \
+            -e GITHUB_COM_TOKEN -e LOG_FORMAT=json \
+            ghcr.io/renovatebot/renovate:45.44.5@sha256:cd8c4b60e1fd612ad9d571919d31b55c8c628c1535fb3bd3801a8a105cf25d51 \
+            --platform=local --dry-run=lookup --report-type=logging |
+            python3 -I ../checker/rules/renovate_lookup.py

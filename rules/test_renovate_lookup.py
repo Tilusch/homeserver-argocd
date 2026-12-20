@@ -7,6 +7,18 @@ from renovate_lookup import failures
 
 
 class RenovateLookup(unittest.TestCase):
+    def test_consumer_checks_its_own_dependencies_without_mise(self):
+        chart = {"depName": "dex", "currentVersion": "0.26.0", "updates": []}
+        packages = {"helmv3": [{"packageFile": "Chart.yaml", "deps": [chart]}]}
+        self.assertEqual(list(failures(packages)), [])
+        self.assertTrue(list(failures(packages, ["helm"])))
+        self.assertTrue(list(failures({})))
+        for change in ({"skipReason": "github-token-required"}, {"lookupFailed": True},
+                       {"warnings": [{"message": "no-result"}]}):
+            with self.subTest(change=change):
+                packages["helmv3"][0]["deps"] = [chart, {"depName": "other"} | change]
+                self.assertIn("other", next(failures(packages)))
+
     def test_mise_installer_uses_the_release_tag(self):
         action = yaml.safe_load(Path(__file__).with_name("action.yml").read_text())
         pins = [step["with"] for step in action["runs"]["steps"]

@@ -33,7 +33,7 @@ rules/
   requirements.txt   # pins PyYAML, yamllint, jsonpatch and jsonpointer
   action.yml         # lets the workflows of every homeserver repo run all of it
 .github/workflows/helm-template.yaml   # CI: lints and renders the chart, runs the rule check
-.github/workflows/renovate-lookup.yaml # read-only dependency lookups on relevant PRs and nightly
+.github/workflows/renovate-lookup.yaml # reusable, read-only lookup on relevant PRs and nightly
 .github/workflows/report.yaml          # updates the bot's report without checking out PR code
 ```
 
@@ -161,9 +161,9 @@ Use the dependency's own values because the wrapper already includes our overrid
 
 Keep the leading `v` on the mise release tag in `rules/action.yml`. The installer accepts either spelling, but Renovate looks up the tag exactly as written when checking the binary digest. The offline tests check the tag and SHA-256 format.
 
-The separate **Renovate lookup** workflow runs on changes to dependency files, workflows or the lookup check, and daily at 02:37 UTC. It runs a pinned Renovate image with a read-only checkout and a read-only GitHub token. Local lookup mode reads this branch's `renovate.json` without opening PRs or changing the Monday update schedule.
+The [Renovate lookup workflow](.github/workflows/renovate-lookup.yaml) runs here on dependency and workflow changes and daily at 02:37 UTC. Each consumer calls the same workflow at a reviewed commit with `contents: read` and its own PR paths and schedule. No secrets need to be passed. The report checker comes from that commit, in a separate checkout. Only the caller's files and `renovate.json` are visible to the pinned Renovate container. Local lookup mode opens no PRs and leaves the Monday update window unchanged.
 
-Renovate can exit successfully after skipping a dependency. The check reads its report, fails on lookup errors or dependency warnings, and requires the installer digest and every tool in `rules/mise.toml` to resolve. Zero available updates is fine. Use **Actions → Renovate lookup → Run workflow** to retry a registry outage independently of the chart checks.
+Renovate can exit successfully after skipping a dependency. All callers check the report for lookup errors, dependency warnings, missing GitHub authentication and empty results. Zero available updates is fine. Only this repository also requires the mise installer digest and every tool in `rules/mise.toml` to resolve. Use **Actions → Renovate lookup → Run workflow** in the affected repository to retry a registry outage independently of the chart checks.
 
 ### Protecting main
 

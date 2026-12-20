@@ -109,6 +109,7 @@ Bots and `renovate/` branches default to `versions` and can only declare `versio
 - Numeric version tags, commit tags or digests of the same container image, the `chart`, `helm.sh/chart` and `app.kubernetes.io/version` labels, and hexadecimal `checksum/` annotations.
 - Image references in the Deployment flags `--acme-http01-solver-image`, `--prometheus-config-reloader` and `--thanos-default-base-image`, with the flag and image repository unchanged.
 - The image tag or digest and version of a `monitoring.coreos.com/v1` Prometheus resource.
+- A numeric `major.minor.patch` change to `GAME_VERSION` in the `vintage-story` Deployment's `server` container on the stable branch. Game updates still require a manual merge.
 - Changes to existing help text in the OpenAPI schema of a v1 CRD. Validation, defaults and examples still require human review.
 
 Changes to other arguments, resource requests, image repositories or configuration require a separate human-reviewed PR.

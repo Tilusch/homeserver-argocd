@@ -171,6 +171,32 @@ class VersionsOnly(unittest.TestCase):
                               head.replace("reloader:v3.6.5", "reloader:latest"), head.replace("args:", "command:")):
                     self.assertFalse(render_diff.judge("versions", render_diff.compare(base, other))[0])
 
+    def test_only_the_stable_vintage_story_server_game_version_is_a_version(self):
+        base = """apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vintage-story
+spec:
+  template:
+    spec:
+      containers:
+        - name: server
+          env:
+            - {name: GAME_BRANCH, value: stable}
+            - {name: GAME_VERSION, value: 1.22.6}
+            - {name: OTHER, value: 'unchanged'}
+"""
+        head = base.replace("1.22.6", "1.22.7")
+        self.assertTrue(render_diff.judge("versions", render_diff.compare(base, head))[0])
+        for old, new in (("vintage-story", "other"), ("name: server", "name: sidecar"),
+                         ("GAME_VERSION", "OTHER_VERSION"), ("stable", "unstable"), ("containers", "initContainers")):
+            with self.subTest(field=old):
+                diff = render_diff.compare(base.replace(old, new), head.replace(old, new))
+                self.assertFalse(render_diff.judge("versions", diff)[0])
+        for other in (head.replace("1.22.7", "latest"), head.replace("1.22.7", "1.22.7-rc.1"),
+                      head.replace("unchanged", "changed")):
+            self.assertFalse(render_diff.judge("versions", render_diff.compare(base, other))[0])
+
     def test_prometheus_image_version_and_chart_label(self):
         base = """apiVersion: monitoring.coreos.com/v1
 kind: Prometheus

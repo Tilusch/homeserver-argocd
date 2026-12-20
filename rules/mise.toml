@@ -22,8 +22,8 @@ yq -er '.jobs.template.steps[] | select(.id == "checks") | .with.prepare' "$work
 RENDER=$(yq -er '.jobs.template.steps[] | select(.id == "checks") | .with.render' "$workflow")
 BASE_SHA=${BASE_SHA:-$(git rev-parse --verify origin/main)}
 export RENDER BASE_SHA
-uv run --no-project --python 3.13 --with-requirements "$RULES/requirements.txt" python -B "$RULES/check.py" --require-dependencies
-uv run --no-project --python 3.13 --with-requirements "$RULES/requirements.txt" bash "$RULES/verify.sh"
+uv run --no-project --python 3.13 --with-requirements "$RULES/requirements.txt" python -B "$RULES/check.py"
+uv run --no-project --python 3.13 --with-requirements "$RULES/requirements.txt" bash "$RULES/verify.sh" "$(git remote get-url origin)"
 if [[ "$PWD" -ef "$RULES/.." ]]; then
   uv run --no-project --python 3.13 --with-requirements "$RULES/requirements.txt" python -B -m unittest discover -s rules
   uv run --no-project --python 3.13 --with-requirements "$RULES/requirements.txt" bash rules/selftest.sh

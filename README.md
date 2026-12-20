@@ -15,14 +15,15 @@ argocd/              # wrapper chart around the upstream argo-cd chart
   Chart.yaml         # pins argo-cd chart version (dependency)
   values.yaml        # values under `argo-cd:` (non-HA, Traefik ingress, Let's Encrypt cert)
 rules/
-  check.py           # checks the rules a program can decide, see Rules
+  check.py           # source policies for our charts and Applications
+  integrations.py    # checks connections between rendered services and across repos
   .yamllint.yaml     # rules for nonempty inline mappings and duplicate keys
   secrets.sh         # scans the Git history with Gitleaks
   gitleaks.tmpl      # redacted findings and GitHub annotations
   verify.sh          # renders the manifests, validates them (kubeconform), compares them with the base
   schema_check.py    # turns the rendered CRDs into schemas and reports what kubeconform found
   render_diff.py     # compares the rendered manifests of a pull request with its base and with what its description declares
-  rendered.py        # reads rendered manifests for the two programs above
+  rendered.py        # shared YAML loader
   mise.toml          # pinned command-line tools and shared verification tasks
   mise.lock          # release archives and checksums for Linux and macOS
   smoke/             # read-only Hurl checks for the public HTTP services
@@ -36,7 +37,7 @@ rules/
 
 Each component is a **wrapper Helm chart**. A `Chart.yaml` lists the upstream chart as a dependency, upstream values sit under its key in `values.yaml`, and extra manifests go in `templates/`. Each Application is a single Git source.
 
-To add an app, put a new `Application` manifest in `apps/`, then open a pull request. The root app picks it up after merge.
+To add an app, put a new `Application` manifest in `apps/`, verify its chart exists on the target revision and add the source to `rules/integrations.py`. Open a pull request. The root app picks it up after merge.
 
 ## Applications
 
@@ -69,7 +70,7 @@ Some Applications carry a setting of their own:
 | `argo-cd.server.ingress` | Serves the UI at the domain through Traefik, with a Let's Encrypt certificate from the `letsencrypt-prod` ClusterIssuer. |
 | `argo-cd.dex.enabled` | The bundled Dex is off: Argo CD logs in through the standalone Dex (see `oidc.config`). |
 
-A row that starts with `?` says what the value does, because nothing records why it is set. The check lets such a row pass and lists it as a warning until somebody fills in the reason.
+A `?` marks an unknown reason. Missing explanations are reminders. A memory limit always needs a reason on its own row.
 
 Nothing is set for high availability. The chart's defaults already run one replica of each component, without redis-ha and without autoscaling.
 
@@ -77,7 +78,16 @@ Nothing is set for high availability. The chart's defaults already run one repli
 
 Read [AGENTS.md](AGENTS.md) before editing. State the expected change and how to check it. Add a regression test for each new rule. The [local verification task](#local-verification) runs the checker tests here as well as the chart checks.
 
-Use existing tools first. Helm lints dependencies with `--with-subcharts`. The checker uses yamllint for mapping style and plain YAML duplicate keys. Helm branches can repeat keys in mutually exclusive blocks. The checker handles template syntax, chart defaults across nested dependencies, README coverage and the expected rendered changes. It checks for Secret manifests in source because upstream charts can generate their own Secrets.
+Helm checks dependencies, subcharts and `values.schema.json` during lint and rendering. Wrapper schemas check the dependency names and our own settings. Upstream charts keep responsibility for their internal options. yamllint checks duplicate keys and block mappings in plain YAML. Comments are fine. Helm handles templates.
+
+The source check rejects floating dependencies, inline Argo CD settings, committed Secret manifests and CPU limits. Keep resource limits in values files. Each exception needs a README reason for its exact path. Other missing explanations are reminders, and a group can describe a whole subtree. Upstream charts may generate Secrets and limits.
+
+Each repo checks its chart path and rendered configuration against the same pinned expectations in [integrations.py](rules/integrations.py).
+
+- Argo CD checks the app sources, revisions and chart paths, including the game directory mapping. Verify the actual remote branch when changing a source. PR checks use local files and never need a cluster login.
+- Dex and its consumers check client IDs, callbacks and sign-in URLs. Grafana's default datasource must reach the HTTP port of a rendered Prometheus Service.
+- cert-manager checks both ACME endpoints. The public Ingresses check the production issuer and expected host.
+- Games compare the rendered mod pack with the values and check requested changes by mod ID. The website's separate build job tests the running container.
 
 CI checks the source, scans Git history with gitleaks, and validates the rendered manifests. It stops before running the comparison or posting a report if the scan fails. Rotate real credentials immediately. For a false positive, review the reported fingerprint before adding it to `.gitleaksignore`.
 
@@ -87,7 +97,7 @@ Kubeconform validates each object against the Kubernetes schemas, the CRDs in th
 
 Every pull request gets a comparison with the base commit recorded in its event. The job summary and PR comment show removed values with `-` and added values with `+`. Secret contents stay hidden. Check the commit listed in the comment. A failed render or comparison fails the job.
 
-For a human PR the declaration is optional. To have CI check your expectation, add one line to the description. Editing it reruns CI.
+For a human PR the declaration is optional. Agents must add one line to the description. CI requires it on `codex/`, `claude/` and `agent/` branches and PRs with the Claude Code generator footer, including PRs opened through a personal account. Editing the description reruns CI.
 
 - `Rendered diff: none` requires identical objects, ignoring comments and mapping order.
 - `Rendered diff: versions` allows only the version updates and CRD help text described below.
@@ -131,6 +141,37 @@ mise -C "$checker/rules" run --locked verify
 
 The task uses actionlint, Gitleaks, Helm, the source checks, kubeconform and the rendered comparison. It reads the same chart commands as CI and uses uv for Python dependencies. Helm reads the repository URLs in each wrapper's `Chart.yaml`. The Argo CD render includes the seven files in `apps/`. Set `BASE_SHA` to a full commit ID to override `origin/main`. Run the separate [service checks](#check) after sync.
 
+### Checking ineffective overrides
+
+[deadvalues](https://github.com/guarnz/deadvalues) is optional. Run it against one resolved dependency at a time, for example from homeserver-monitoring after local verification.
+
+```bash
+values=$(mktemp)
+yq '.grafana' values.yaml > "$values"
+mise x github:guarnz/deadvalues@0.1.9 -- deadvalues check \
+  --chart charts/grafana-*.tgz -f "$values" --release monitoring -n monitoring --fail-on none
+rm -f "$values"
+```
+
+Use the dependency's own values because the wrapper already includes our overrides. Inspect any reported keys before deleting them. Chart conditions, cluster lookups and wrapper logic can affect the result.
+
+### Protecting main
+
+The [GitHub ruleset](.github/rulesets/main.json) requires a PR and a passing `template` check from GitHub Actions. It has no bypasses and requires no second reviewer. Committing the file alone has no effect.
+
+An owner can import the JSON under **Settings → Rules → Rulesets** or run the following once from this repository with an administrator's GitHub CLI login. Omit any repos where this rule already exists.
+
+```bash
+for repo in argocd cert-manager dex games monitoring; do
+  gh api --method POST "repos/Tilusch/homeserver-$repo/rulesets" \
+    --input .github/rulesets/main.json --jq '[.name, .enforcement] | @tsv' || break
+done
+```
+
+Keep this ruleset off homeserver-cv while its tested tag update uses `GITHUB_TOKEN` to push to main. To protect that repo without a second merge, first give only the tag job a dedicated GitHub App identity. Then require `template` and `build` with a bypass restricted to that App. Avoid exempting all of GitHub Actions.
+
+For stronger separation, give coding agents access to a fork and read access to the upstream repo. Keep merge and administration permissions with the owner. Branch names and PR footers are conventions. GitHub cannot distinguish an unmarked agent using the owner's account.
+
 ### Shared action
 
 The other homeserver repos run the same checks. `rules/action.yml` makes them one step in their workflows, pinned to one commit of this repo. `render` holds the commands that print that repo's manifests:
@@ -161,13 +202,13 @@ The checker and the reusable report workflow use the same commit. With the repos
 grep 'uses: Tilusch/homeserver-argocd/' ../homeserver-*/.github/workflows/helm-template.yaml
 ```
 
-`AGENTS.md` is the same file in every repo. The check fails in a repo whose copy differs from the one at its pinned commit.
+Keep an `AGENTS.md` with local verification and delivery guidance in each repo. Its contents can vary by application.
 
 Renovate's mise manager tracks the tools in `rules/mise.toml`. Review the versions, sources and SHA-256 checksums in `rules/mise.lock` together. To refresh all four platforms, run `mise -C rules lock -p linux-arm64,linux-x64,macos-arm64,macos-x64`. When upgrading mise itself, verify the extracted Linux x64 binary and update both `version` and `sha256` in `rules/action.yml`. In each consumer, `# main` tells Renovate which branch to track for both commit pins.
 
 1. Merge the change in this repo.
 2. Check the proposed commit in the consumer's Renovate dashboard before approving an update. The current tip of `main` can be older than a pin from an open pull request.
-3. Review both `uses:` lines together and copy `AGENTS.md` from that commit in the same pull request. Verify that no manifests changed. For a manual update you can assert `Rendered diff: none`.
+3. Review both `uses:` lines together and update local instructions if the workflow changes. Verify that no manifests changed. For a manual update you can assert `Rendered diff: none`.
 
 A repo that stays on an older commit keeps passing with the older checker. A new repo that uses the action gets a row in the table above.
 

@@ -37,7 +37,7 @@ runs:
         bash -euo pipefail -c "$PREPARE"
     - name: Check the rules
       shell: bash
-      run: python3 -B "$GITHUB_ACTION_PATH/check.py" --require-dependencies
+      run: python3 -B "$GITHUB_ACTION_PATH/check.py"
     - name: Scan the Git history for secrets
       id: scan
       if: ${{ !cancelled() }}
@@ -51,7 +51,7 @@ runs:
         BASE_SHA: ${{ github.event.pull_request.base.sha }}
       run: |
         : "${RENDER:?Provide the commands that render this repository}"
-        bash "$GITHUB_ACTION_PATH/verify.sh"
+        bash "$GITHUB_ACTION_PATH/verify.sh" "$GITHUB_REPOSITORY"
     - name: Pass the report to the comment job
       id: report
       if: ${{ !cancelled() && steps.scan.outcome == 'success' && github.event_name == 'pull_request' }}

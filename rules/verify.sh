@@ -83,4 +83,8 @@ validate() {
 compared=$?
 (validate)
 validated=$?
+# Only the isolated schema fixtures in selftest.sh run without a repository.
+if [ "$#" -gt 0 ]; then
+  python3 -B "$here/integrations.py" "$1" "$work/head.yaml" || exit 1
+fi
 [ "$compared" -eq 0 ] && [ "$validated" -eq 0 ]

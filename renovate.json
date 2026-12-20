@@ -4,6 +4,7 @@
   "timezone": "Europe/Zurich",
   "schedule": ["before 7am on monday"],
   "labels": ["dependencies"],
+  "prBodyNotes": ["Rendered diff: versions"],
   "packageRules": [
     {
       "description": "Group each wrapper chart's Helm dependency bumps into one PR",
@@ -26,6 +27,16 @@
       "matchManagers": ["github-actions"],
       "matchUpdateTypes": ["minor", "patch", "digest"],
       "automerge": true
+    },
+    {
+      "description": "Review changes to the verification tools and their locked checksums",
+      "matchManagers": ["mise"],
+      "automerge": false
+    },
+    {
+      "description": "Review updates to the tool installer and the action that posts reports",
+      "matchDepNames": ["jdx/mise", "jdx/mise-action", "marocchino/sticky-pull-request-comment"],
+      "automerge": false
     }
   ]
 }

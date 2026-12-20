@@ -1,0 +1,63 @@
+name: Check the rules
+description: Check chart rules, Git history, schemas and the rendered diff.
+outputs:
+  report:
+    description: JSON string containing a value-free report for the separate comment job.
+    value: ${{ steps.report.outputs.body }}
+inputs:
+  prepare:
+    description: Build dependencies, run chart lint and execute any project tests before checking the sources.
+    required: false
+  render:
+    description: Shell commands that print the rendered manifests. They run from the root of the repository, once on the pull request and once on its base.
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      with:
+        version: "2026.12.12"
+        sha256: cc98a038f7c1cc65842e94f2f6640c030f992482163f50cdb86f38232b6a7a7b
+        working_directory: ${{ github.action_path }}
+        install_args: --locked
+        cache: false
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: "3.13"
+    - name: Install what the checks need
+      shell: bash
+      run: pip install -r "$GITHUB_ACTION_PATH/requirements.txt"
+    - name: Check workflows and prepare the charts
+      shell: bash
+      env:
+        PREPARE: ${{ inputs.prepare }}
+        RULES: ${{ github.action_path }}
+      run: |
+        actionlint
+        bash -euo pipefail -c "$PREPARE"
+    - name: Check the rules
+      shell: bash
+      run: python3 -B "$GITHUB_ACTION_PATH/check.py" --require-dependencies
+    - name: Scan the Git history for secrets
+      id: scan
+      if: ${{ !cancelled() }}
+      shell: bash
+      run: bash "$GITHUB_ACTION_PATH/secrets.sh"
+    - name: Validate the rendered manifests and show what the pull request changes
+      if: ${{ !cancelled() && steps.scan.outcome == 'success' }}
+      shell: bash
+      env:
+        RENDER: ${{ inputs.render }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      run: |
+        : "${RENDER:?Provide the commands that render this repository}"
+        bash "$GITHUB_ACTION_PATH/verify.sh"
+    - name: Pass the report to the comment job
+      id: report
+      if: ${{ !cancelled() && steps.scan.outcome == 'success' && github.event_name == 'pull_request' }}
+      shell: bash
+      run: |
+        report="$RUNNER_TEMP/rules-render/comment.md"
+        if [ -s "$report" ]; then
+          jq -Rrs '"body=" + tojson' "$report" >> "$GITHUB_OUTPUT"
+        fi

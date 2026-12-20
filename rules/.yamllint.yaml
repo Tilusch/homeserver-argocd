@@ -1,0 +1,6 @@
+rules:
+  braces:
+    forbid: non-empty
+    max-spaces-inside: -1
+  key-duplicates:
+    forbid-duplicated-merge-keys: true

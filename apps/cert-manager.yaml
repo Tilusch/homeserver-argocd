@@ -1,4 +1,3 @@
-# cert-manager wrapper chart (upstream chart + ClusterIssuers) from the homeserver-cert-manager repo.
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
@@ -22,7 +21,7 @@ spec:
     syncOptions:
       - CreateNamespace=true
       - ServerSideApply=true
-      - SkipDryRunOnMissingResource=true   # ClusterIssuer CRD doesn't exist until the chart is applied
+      - SkipDryRunOnMissingResource=true
     retry:
       limit: 10
       backoff:

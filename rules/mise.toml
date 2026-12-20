@@ -1,0 +1,49 @@
+[tools]
+actionlint = "1.7.12"
+gitleaks = "8.26.0"
+helm = "4.3.3"
+hurl = "8.1.0"
+kubeconform = "0.7.0"
+uv = "0.14.0"
+yq = "4.45.1"
+
+[tasks.verify]
+description = "Check the current repository against its base using the same chart commands as CI"
+dir = "{{env.PWD}}"
+shell = "bash -c"
+env.RULES = "{{config_root}}"
+run = '''
+set -euo pipefail
+workflow=.github/workflows/helm-template.yaml
+export HELM_CONFIG_HOME="${XDG_CACHE_HOME:-$HOME/.cache}/homeserver-rules/helm"
+actionlint
+bash "$RULES/secrets.sh"
+yq -er '.jobs.template.steps[] | select(.id == "checks") | .with.prepare' "$workflow" | bash -euo pipefail
+RENDER=$(yq -er '.jobs.template.steps[] | select(.id == "checks") | .with.render' "$workflow")
+BASE_SHA=${BASE_SHA:-$(git rev-parse --verify origin/main)}
+export RENDER BASE_SHA EXPECTED_DIFF=${EXPECTED_DIFF:-none}
+uv run --no-project --python 3.13 --with-requirements "$RULES/requirements.txt" python -B "$RULES/check.py" --require-dependencies
+uv run --no-project --python 3.13 --with-requirements "$RULES/requirements.txt" bash "$RULES/verify.sh"
+if [[ "$PWD" -ef "$RULES/.." ]]; then
+  uv run --no-project --python 3.13 --with-requirements "$RULES/requirements.txt" python -B -m unittest discover -s rules
+  uv run --no-project --python 3.13 --with-requirements "$RULES/requirements.txt" bash rules/selftest.sh
+fi
+'''
+
+[tasks.lint]
+usage = 'arg "<chart>"'
+description = "Resolve a wrapper chart's repositories, build its locked dependencies and lint subcharts"
+dir = "{{env.PWD}}"
+shell = "bash -c"
+run = '''
+set -euo pipefail
+chart=$usage_chart
+yq -r '.dependencies[] | select(.repository | test("^https?://")) | [.name, .repository] | @tsv' "$chart/Chart.yaml" |
+  while read -r name url; do helm repo add "rules-$name" "$url"; done
+helm dependency build "$chart"
+helm lint --with-subcharts "$chart"
+'''
+
+[tasks.smoke]
+description = "Check the public HTTPS services after Argo CD has synced the intended revisions"
+run = "hurl --test --max-time 15 smoke/*.hurl"

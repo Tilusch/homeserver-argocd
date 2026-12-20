@@ -86,6 +86,13 @@ def allowed_update(document, pointer, base, head):
             return same_image(base, head)
         if path == ("spec", "version"):
             return all(re.fullmatch(VERSION, value) for value in (base, head))
+    if (resource == ("apps/v1", "Deployment") and (document.get("metadata") or {}).get("name") == "vintage-story"
+            and re.fullmatch(r"/spec/template/spec/containers/[0-9]+/env/[0-9]+/value", pointer.path)):
+        container = JsonPointer.from_parts(path[:-3]).resolve(document)
+        variable = JsonPointer.from_parts(path[:-1]).resolve(document)
+        return (container.get("name") == "server" and variable.get("name") == "GAME_VERSION"
+                and {"name": "GAME_BRANCH", "value": "stable"} in container["env"]
+                and all(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", value) for value in (base, head)))
     if len(path) >= 3 and path[:-3] in TEMPLATES:
         if path[-3:-1] == ("metadata", "annotations") and path[-1].startswith("checksum/"):
             return all(re.fullmatch(r"[0-9a-fA-F]+", value) for value in (base, head))

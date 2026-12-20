@@ -2,7 +2,7 @@ name: Check the rules
 description: Check chart rules, Git history, schemas and the rendered diff.
 outputs:
   report:
-    description: JSON string containing a value-free report for the separate comment job.
+    description: Rendered diff with Secret values redacted, encoded as a JSON string for the comment job.
     value: ${{ steps.report.outputs.body }}
 inputs:
   prepare:

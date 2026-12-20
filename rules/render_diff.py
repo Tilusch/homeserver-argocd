@@ -7,13 +7,12 @@ import sys
 from dataclasses import dataclass, field
 from urllib.parse import quote
 
+import yaml
 from jsonpatch import JsonPatch
 from jsonpointer import JsonPointer
 
 import rendered
 
-MAX_DIFF_LINES = 80
-MAX_OBJECTS = 40
 NOT_AS_DECLARED = 3
 PASSED = "passed"
 FAILED = "failed"
@@ -23,9 +22,14 @@ VERSION = r"v?[0-9]+(?:\.[0-9]+)+(?:[-+_][0-9A-Za-z._-]+)?"
 IMAGE = re.compile(rf"([^@\s]+?)(?::(?:{VERSION}|sha-[0-9a-f]{{7,40}})|@sha256:[0-9a-f]{{64}})")
 CHART = re.compile(rf"(.+?)-({VERSION})")
 TEMPLATES = ((), ("spec", "template"), ("spec", "jobTemplate", "spec", "template"))
+REDACTED_KINDS = {"Secret", "SecretList", "List"}
+IMAGE_FLAGS = {"--acme-http01-solver-image", "--prometheus-config-reloader", "--thanos-default-base-image"}
+CRD_HELP = re.compile(
+    r"/spec/versions/[0-9]+/schema/openAPIV3Schema(?:/properties/[^/]+|/items|/additionalProperties)*/description"
+)
 DECLARATION = re.compile(r"(?im)^[ \t>*_`-]*rendered diff[ \t*_`]*:[ \t*_`]*(.*?)[ \t*`\r]*$")
 FORMS = (
-    '"Rendered diff: none", "Rendered diff: versions" or "Rendered diff: Deployment web /spec/replicas, ConfigMap settings"'
+    '"Rendered diff: none", "Rendered diff: versions" or "Rendered diff: Deployment web, ConfigMap settings"'
 )
 
 
@@ -36,6 +40,7 @@ class Diff:
     removed: list = field(default_factory=list)
     changed: dict = field(default_factory=dict)
     beyond_versions: dict = field(default_factory=dict)
+    details: dict = field(default_factory=dict)
 
     @property
     def differing(self):
@@ -64,80 +69,111 @@ def objects(text):
     return found
 
 
-def only_a_version(base, head, path):
+def same_image(base, head):
+    old, new = IMAGE.fullmatch(base), IMAGE.fullmatch(head)
+    return bool(old and new and old[1] == new[1])
+
+
+def allowed_update(document, pointer, base, head):
     if not isinstance(base, str) or not isinstance(head, str):
         return False
+    path = tuple(pointer.parts)
+    resource = document.get("apiVersion"), document.get("kind")
+    if resource == ("apiextensions.k8s.io/v1", "CustomResourceDefinition") and CRD_HELP.fullmatch(pointer.path):
+        return True
+    if resource == ("monitoring.coreos.com/v1", "Prometheus"):
+        if path == ("spec", "image"):
+            return same_image(base, head)
+        if path == ("spec", "version"):
+            return all(re.fullmatch(VERSION, value) for value in (base, head))
     if len(path) >= 3 and path[:-3] in TEMPLATES:
-        if path[-3:-1] == ("metadata", "annotations") and str(path[-1]).startswith("checksum/"):
+        if path[-3:-1] == ("metadata", "annotations") and path[-1].startswith("checksum/"):
             return all(re.fullmatch(r"[0-9a-fA-F]+", value) for value in (base, head))
         if path[-3:-1] == ("metadata", "labels"):
             if path[-1] == "app.kubernetes.io/version":
                 return all(re.fullmatch(VERSION, value) for value in (base, head))
-            if path[-1] == "helm.sh/chart":
+            if path[-1] in ("helm.sh/chart", "chart"):
                 old, new = CHART.fullmatch(base), CHART.fullmatch(head)
                 return bool(old and new and old[1] == new[1])
     if (len(path) >= 4 and path[:-4] in TEMPLATES and path[-4] == "spec"
             and path[-3] in ("containers", "initContainers") and path[-2].isdecimal() and path[-1] == "image"):
-        old, new = IMAGE.fullmatch(base), IMAGE.fullmatch(head)
-        return bool(old and new and old[1] == new[1])
+        return isinstance(JsonPointer.from_parts(path[:-2]).resolve(document), list) and same_image(base, head)
+    if resource == ("apps/v1", "Deployment") and re.fullmatch(r"/spec/template/spec/containers/[0-9]+/args/[0-9]+", pointer.path):
+        flag, _, old = base.partition("=")
+        other, _, new = head.partition("=")
+        return flag in IMAGE_FLAGS and flag == other and same_image(old, new)
     return False
 
 
+def display(document, value):
+    if document.get("kind") in REDACTED_KINDS:
+        return "[redacted]"
+    return json.dumps(value, ensure_ascii=False, sort_keys=True)
+
+
 def changes(base, head):
-    # Disable moves so both the removed and added paths must be reviewed.
+    # Apply in patch order. After a deletion the next array entry can have the same pointer.
     patch = JsonPatch.from_diff(base, head, optimization=False)
-    for op in sorted(patch.patch, key=lambda op: op["path"]):
+    for op in patch:
         pointer = JsonPointer(op["path"])
-        path = tuple(pointer.parts)
-        version = op["op"] == "replace" and only_a_version(pointer.resolve(base, None), op["value"], path)
-        if version and path[-1] == "image":
-            version = isinstance(JsonPointer.from_parts(path[:-2]).resolve(base, None), list)
-        yield quote(pointer.path), version
+        path = quote(pointer.path)
+        old, new = pointer.resolve(base, None), op.get("value")
+        allowed = op["op"] == "replace" and allowed_update(base, pointer, old, new)
+        lines = []
+        if op["op"] in ("remove", "replace"):
+            lines.append(f"- {path}: {display(base, old)}")
+        if op["op"] in ("add", "replace"):
+            lines.append(f"+ {path}: {display(base, new)}")
+        yield path, allowed, lines
+        JsonPatch([op]).apply(base, in_place=True)
 
 
 def compare(base_text, head_text):
     base, head = objects(base_text), objects(head_text)
     diff = Diff(total=len(head), added=sorted(set(head) - set(base)), removed=sorted(set(base) - set(head)))
+    for names, source, sign in ((diff.added, head, "+"), (diff.removed, base, "-")):
+        for name in names:
+            document = source[name]
+            content = "[redacted]" if document.get("kind") in REDACTED_KINDS else yaml.safe_dump(document)
+            diff.details[name] = [f"{sign} {line}" for line in content.splitlines()]
     for key in sorted(set(base) & set(head)):
-        for field_name, version in changes(base[key], head[key]):
-            diff.changed.setdefault(key, []).append(field_name)
-            if not version:
-                diff.beyond_versions.setdefault(key, []).append(field_name)
+        for path, allowed, lines in changes(base[key], head[key]):
+            diff.changed.setdefault(key, []).append(path)
+            diff.details.setdefault(key, []).extend(lines)
+            if not allowed:
+                diff.beyond_versions.setdefault(key, []).append(path)
+    for paths in (*diff.changed.values(), *diff.beyond_versions.values()):
+        paths.sort()
     return diff
 
 
-def fit_comment(text, limit=60000):
-    if len(text) <= limit:
+def fit_comment(text, limit=60000, more="Read the workflow summary for a longer diff."):
+    encoded = text.encode("utf-8")
+    if len(encoded) <= limit:
         return text
-    kept = text[:limit].rpartition("\n")[0] or text[:limit]
-    fence = "\n```" if kept.count("```") % 2 else ""
-    return f"{kept}{fence}\n\nCut off here. The summary of the workflow run has the rest.\n"
+    prefix = encoded[:limit].decode("utf-8", errors="ignore")
+    kept = prefix.rpartition("\n")[0] or prefix
+    fence = "\n```" if sum(line in ("```", "```diff") for line in kept.splitlines()) % 2 else ""
+    return f"{kept}{fence}\n\nCut off here. {more}\n"
 
 
-def markdown(diff):
+def markdown(diff, verdict="", sha=None):
+    lines = ["### Rendered manifests", ""]
+    if sha:
+        lines += [f"Compared for commit `{sha[:12]}`.", ""]
+    if verdict:
+        lines += [verdict, ""]
     if not diff.differing:
-        return f"### Rendered manifests\n\nThe pull request renders the same {diff.total} objects as its base. Comments and the order of keys are not compared.\n"
-    lines = ["### Rendered manifests", "", f"Compared with its base, the pull request has {diff.verdict}.", ""]
-    for title, names in (("Added", diff.added), ("Removed", diff.removed)):
-        if names:
-            lines += [f"**{title}**", ""] + [f"- `{name}`" for name in names[:MAX_OBJECTS]]
-            if len(names) > MAX_OBJECTS:
-                lines.append(f"- and {len(names) - MAX_OBJECTS} more")
-            lines.append("")
-    for name, changes in list(diff.changed.items())[:MAX_OBJECTS]:
-        kind = "more than versions" if name in diff.beyond_versions else "versions only"
-        lines += [f"**Changed ({kind}): `{name}`**", "", "```text"] + changes[:MAX_DIFF_LINES]
-        if len(changes) > MAX_DIFF_LINES:
-            lines.append(f"... {len(changes) - MAX_DIFF_LINES} more fields")
-        lines += ["```", ""]
-    if len(diff.changed) > MAX_OBJECTS:
-        lines.append(f"and {len(diff.changed) - MAX_OBJECTS} more changed objects")
+        lines.append(f"The pull request renders the same {diff.total} objects as its base. Comments and the order of keys are not compared.")
+    else:
+        lines += [f"Compared with its base, the pull request has {diff.verdict}.", ""]
+    for title, names in (("Added", diff.added), ("Removed", diff.removed), ("Changed", diff.changed)):
+        for name in names:
+            label = title
+            if title == "Changed":
+                label += " (more than versions)" if name in diff.beyond_versions else " (within version policy)"
+            lines += [f"**{label}: `{name}`**", "", "```diff", *diff.details[name], "```", ""]
     return "\n".join(lines) + "\n"
-
-
-def report(base_text, head_text):
-    diff = compare(base_text, head_text)
-    return diff.verdict, markdown(diff)
 
 
 def declaration(description):
@@ -174,7 +210,7 @@ def beyond(diff):
         return f"objects are added or removed: {', '.join((diff.added + diff.removed)[:8])}"
     if diff.beyond_versions:
         name, paths = next(iter(diff.beyond_versions.items()))
-        return f"{len(diff.beyond_versions)} object(s) change more than version numbers, image tags and checksums. First one: {name} at {', '.join(paths[:4])}"
+        return f"{len(diff.beyond_versions)} object(s) exceed the version policy. First one: {name} at {', '.join(paths[:4])}"
     return None
 
 
@@ -212,7 +248,7 @@ def judge(declared, diff):
         return False, f"the rendered diff is not the declared one. {'; '.join(parts)}. A declared object that did not change often means a mistyped key."
     for key, fields in expected.items():
         actual = diff.changed.get(key, [])
-        if fields != actual:
+        if fields and fields != actual:
             if not actual:
                 return False, f"{key} was added or removed. Declare just its kind and name."
             return False, (f"Declared fields differ for {key}. Review the actual JSON pointers and fix any unintended change. "
@@ -247,7 +283,7 @@ def outcome(request, diff):
         as_declared, message = judge(declared, diff)
         return (PASSED if as_declared else FAILED), message
     if not unattended(request):
-        return FAILED, f"Missing Rendered diff declaration. Add one line to the pull request description using {FORMS}."
+        return UNCHECKED, diff.verdict
     more = beyond(diff)
     if more:
         return FAILED, f"{HELD}, but {more}. Review other changes in a separate PR."
@@ -264,7 +300,7 @@ def verdict_line(state, message):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
-        description="Compares two files of rendered manifests object by object. On a pull request it also checks the result against the required Rendered diff declaration."
+        description="Compares two files of rendered manifests object by object. On a pull request it also checks the result against an optional Rendered diff declaration."
     )
     parser.add_argument("base", help="manifests rendered from the base of the pull request")
     parser.add_argument("head", help="manifests rendered from the pull request")
@@ -278,15 +314,12 @@ def main(argv=None):
     if request is None and not os.environ.get("GITHUB_EVENT_NAME") and "EXPECTED_DIFF" in os.environ:
         request = {"body": "Rendered diff: " + os.environ["EXPECTED_DIFF"]}
     state, message = outcome(request, diff)
-    line = verdict_line(state, message)
-    text = markdown(diff) + (f"\n{line}\n" if line else "")
     sha = ((request or {}).get("head") or {}).get("sha")
-    if sha:
-        text += f"\nCompared for commit `{sha[:12]}`.\n"
+    text = markdown(diff, verdict_line(state, message), sha)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
         with open(summary, "a", encoding="utf-8") as target:
-            target.write(text)
+            target.write(fit_comment(text, 1000000, "Run mise verify locally for the full diff."))
     if arguments.comment:
         with open(arguments.comment, "w", encoding="utf-8") as target:
             target.write(fit_comment(text))

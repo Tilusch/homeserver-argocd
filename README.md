@@ -85,17 +85,23 @@ Kubeconform validates each object against the Kubernetes schemas, the CRDs in th
 
 ### Expected changes
 
-Include one line in the pull request description. Editing the description reruns CI.
+Every pull request gets a comparison with the base commit recorded in its event. The job summary and PR comment show removed values with `-` and added values with `+`. Secret contents stay hidden. Check the commit listed in the comment. A failed render or comparison fails the job.
+
+For a human PR the declaration is optional. To have CI check your expectation, add one line to the description. Editing it reruns CI.
 
 - `Rendered diff: none` requires identical objects, ignoring comments and mapping order.
-- `Rendered diff: versions` also allows changes to numeric version tags, commit tags or digests of the same container image, the `helm.sh/chart` and `app.kubernetes.io/version` labels, and hexadecimal `checksum/` annotations. Changes to arguments, resource requests, addresses or arbitrary configuration require review.
-- `Rendered diff: Deployment site/web /spec/replicas /spec/template/spec/containers/0/image, ConfigMap settings` requires exactly these two Deployment fields to change and the ConfigMap to be created or removed. List each object once, qualify ambiguous names with the namespace, and separate objects with commas. Bare names only cover additions or removals.
+- `Rendered diff: versions` allows only the version updates and CRD help text described below.
+- `Rendered diff: Deployment web, ConfigMap settings` checks exactly which objects changed, appeared or disappeared. Include the namespace when names are ambiguous.
+- `Rendered diff: Deployment site/web /spec/replicas, ConfigMap settings` also checks that only the replica count changed on the Deployment. If you supply [JSON pointers](https://www.rfc-editor.org/rfc/rfc6901), list every changed path for that object, separated by spaces. Copy the paths from the report. A slash inside a key becomes `~1`, a tilde becomes `~0`, and spaces and commas become `%20` and `%2C`.
 
-For updates, use the exact space-separated [JSON pointers](https://www.rfc-editor.org/rfc/rfc6901) from the JSON Patch comparison. A slash inside a key becomes `~1`, a tilde becomes `~0`, and spaces and commas become `%20` and `%2C`. For example, a change to the annotation `checksum/config` is `/metadata/annotations/checksum~1config`. Array indices start at zero. Review the actual values locally before accepting a change. CI checks the paths and leaves the intended values to the reviewer.
+Bots and `renovate/` branches default to `versions` and can only declare `versions` or `none`. Renovate decides which upgrades may merge automatically. The comparison allows changes to the following fields on existing objects.
 
-Bot accounts and `renovate/` branches default to `versions` and may only declare `versions` or `none`. Put intentional changes outside that scope in a separate human-reviewed pull request.
+- Numeric version tags, commit tags or digests of the same container image, the `chart`, `helm.sh/chart` and `app.kubernetes.io/version` labels, and hexadecimal `checksum/` annotations.
+- Image references in the Deployment flags `--acme-http01-solver-image`, `--prometheus-config-reloader` and `--thanos-default-base-image`, with the flag and image repository unchanged.
+- The image tag or digest and version of a `monitoring.coreos.com/v1` Prometheus resource.
+- Changes to existing help text in the OpenAPI schema of a v1 CRD. Validation, defaults and examples still require human review.
 
-CI compares against the base commit recorded in the event. If either render or the comparison fails, the job fails. The job summary and pull request comment show object names and changed field paths. Render locally to inspect the values. Check the commit listed in the comment before relying on it.
+Changes to other arguments, resource requests, image repositories or configuration require a separate human-reviewed PR.
 
 Only the separate report job in this workflow gets `pull-requests: write`. Sticky Pull Request Comment maintains one report without a checkout. For read-only tokens or long reports, read the comparison in the template job summary.
 
@@ -115,12 +121,12 @@ git -C "$checker" fetch --depth=1 https://github.com/Tilusch/homeserver-argocd.g
 git -C "$checker" checkout -q --detach "$pin"
 ```
 
-After reviewing the checker, trust its configuration once. Refresh the base before each run. Set `EXPECTED_DIFF` to the part after `Rendered diff:` in your PR. It defaults to `none`.
+After reviewing the checker, trust its configuration once. Refresh the base before each run. The command shows the diff. To assert an expectation locally, prefix it with `EXPECTED_DIFF=none` or `EXPECTED_DIFF=versions`. Use `EXPECTED_DIFF="Deployment web"` to require a change to just that object.
 
 ```bash
 mise trust "$checker/rules/mise.toml"
 git fetch origin main
-EXPECTED_DIFF=none mise -C "$checker/rules" run --locked verify
+mise -C "$checker/rules" run --locked verify
 ```
 
 The task uses actionlint, Gitleaks, Helm, the source checks, kubeconform and the rendered comparison. It reads the same chart commands as CI and uses uv for Python dependencies. Helm reads the repository URLs in each wrapper's `Chart.yaml`. The Argo CD render includes the seven files in `apps/`. Set `BASE_SHA` to a full commit ID to override `origin/main`. Run the separate [service checks](#check) after sync.
@@ -144,7 +150,7 @@ These repos use it, each in `.github/workflows/helm-template.yaml`:
 | Repo | What `render` prints |
 | --- | --- |
 | [homeserver-monitoring](https://github.com/Tilusch/homeserver-monitoring) | the chart, CRDs included |
-| [homeserver-dex](https://github.com/Tilusch/homeserver-dex) | the chart, CRDs included |
+| [homeserver-dex](https://github.com/Tilusch/homeserver-dex) | the Dex chart used by `apps/dex.yaml` |
 | [homeserver-cert-manager](https://github.com/Tilusch/homeserver-cert-manager) | the chart, CRDs included |
 | [homeserver-games](https://github.com/Tilusch/homeserver-games) | every chart under `games/` |
 | [homeserver-cv](https://github.com/Tilusch/homeserver-cv) | the chart in `chart/` |
@@ -161,7 +167,7 @@ Renovate's mise manager tracks the tools in `rules/mise.toml`. Review the versio
 
 1. Merge the change in this repo.
 2. Check the proposed commit in the consumer's Renovate dashboard before approving an update. The current tip of `main` can be older than a pin from an open pull request.
-3. Review both `uses:` lines together and copy `AGENTS.md` from that commit in the same pull request. Verify that no manifests changed. For a manual update declare `Rendered diff: none`.
+3. Review both `uses:` lines together and copy `AGENTS.md` from that commit in the same pull request. Verify that no manifests changed. For a manual update you can assert `Rendered diff: none`.
 
 A repo that stays on an older commit keeps passing with the older checker. A new repo that uses the action gets a row in the table above.
 

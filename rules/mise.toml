@@ -21,7 +21,7 @@ bash "$RULES/secrets.sh"
 yq -er '.jobs.template.steps[] | select(.id == "checks") | .with.prepare' "$workflow" | bash -euo pipefail
 RENDER=$(yq -er '.jobs.template.steps[] | select(.id == "checks") | .with.render' "$workflow")
 BASE_SHA=${BASE_SHA:-$(git rev-parse --verify origin/main)}
-export RENDER BASE_SHA EXPECTED_DIFF=${EXPECTED_DIFF:-none}
+export RENDER BASE_SHA
 uv run --no-project --python 3.13 --with-requirements "$RULES/requirements.txt" python -B "$RULES/check.py" --require-dependencies
 uv run --no-project --python 3.13 --with-requirements "$RULES/requirements.txt" bash "$RULES/verify.sh"
 if [[ "$PWD" -ef "$RULES/.." ]]; then

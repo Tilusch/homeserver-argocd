@@ -57,7 +57,8 @@ When a correction recurs, first check whether an existing tool can prevent it. A
 
 ## Delivery
 
-- Before changing anything, say how to verify it and what the rendered diff should show. Declare it on one PR line. Use `Rendered diff: none`, `Rendered diff: versions` or exact objects and JSON pointers such as `Rendered diff: Deployment web /spec/replicas, ConfigMap settings`. List every changed field. Use a bare object only for creation or removal.
+- Before changing anything, say how to verify it and what the rendered diff should show. Inspect the actual diff. A PR can optionally assert `Rendered diff: none`, `Rendered diff: versions` or the exact set of objects, for example `Rendered diff: Deployment web, ConfigMap settings`. Add JSON pointers only when checking specific fields.
 - Deliver changes as a pull request on a fresh branch off main.
-- Never push to main, never merge, never deploy. I review and merge myself.
-- Run the shared `mise` verification task from the README before opening a PR. Report what passed, what failed and which behavior still needs a live check.
+- Coding agents must never push to main, merge or deploy. I review and merge the PRs myself.
+- Only the `homeserver-cv` build workflow may commit the website image tag directly to main. It may change only `image.tag` in `chart/values.yaml` after testing and publishing the image built from main.
+- Before opening a PR, follow the README to select and review the pinned checker. From the repository root run `git fetch origin main` and `mise -C "$checker/rules" run --locked verify`. In homeserver-argocd set `checker="$PWD"`. Report what passed, what failed and what needs a live check.

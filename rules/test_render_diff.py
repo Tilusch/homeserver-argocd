@@ -60,39 +60,52 @@ spec:
         - image: nginx:1.27
           name: web
 """
-        verdict, markdown = render_diff.report(BASE, head)
-        self.assertEqual(verdict, "no difference in 2 rendered objects")
+        diff = render_diff.compare(BASE, head)
+        markdown = render_diff.markdown(diff)
+        self.assertEqual(diff.verdict, "no difference in 2 rendered objects")
         self.assertIn("same 2 objects", markdown)
 
     def test_only_the_changed_field_is_shown(self):
-        verdict, markdown = render_diff.report(BASE, BASE.replace("replicas: 1", "replicas: 2"))
-        self.assertEqual(verdict, "1 changed, 0 added, 0 removed, of 2 rendered objects")
+        diff = render_diff.compare(BASE, BASE.replace("replicas: 1", "replicas: 2"))
+        markdown = render_diff.markdown(diff)
+        self.assertEqual(diff.verdict, "1 changed, 0 added, 0 removed, of 2 rendered objects")
         self.assertIn("**Changed (more than versions): `Deployment site/web`**", markdown)
-        self.assertIn("/spec/replicas", markdown)
-        self.assertNotIn("replicas:", markdown)
+        self.assertIn("```diff\n- /spec/replicas: 1\n+ /spec/replicas: 2", markdown)
+        self.assertNotIn("nginx:1.27", markdown)
         self.assertNotIn("Service site/web", markdown)
 
     def test_added_and_removed_objects_are_listed(self):
         head = BASE.split("---")[0] + "---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: settings\n"
-        verdict, markdown = render_diff.report(BASE, head)
-        self.assertEqual(verdict, "0 changed, 1 added, 1 removed, of 2 rendered objects")
-        self.assertIn("- `ConfigMap -/settings`", markdown)
-        self.assertIn("- `Service site/web`", markdown)
+        diff = render_diff.compare(BASE, head)
+        markdown = render_diff.markdown(diff)
+        self.assertEqual(diff.verdict, "0 changed, 1 added, 1 removed, of 2 rendered objects")
+        self.assertIn("**Added: `ConfigMap -/settings`**", markdown)
+        self.assertIn("+ kind: ConfigMap", markdown)
+        self.assertIn("**Removed: `Service site/web`**", markdown)
+        self.assertIn("- kind: Service", markdown)
+
+    def test_list_edits_show_the_original_values_in_patch_order(self):
+        base = "kind: ConfigMap\nmetadata: {name: demo}\ndata: {items: [one, two, three]}\n"
+        report = render_diff.markdown(render_diff.compare(base, base.replace("one, two, three", "three, four")))
+        self.assertIn('- /data/items/0: "one"', report)
+        self.assertIn('- /data/items/0: "two"', report)
+        self.assertIn('+ /data/items/1: "four"', report)
+        self.assertNotIn('"three"', report)
 
     def test_two_objects_with_the_same_name_are_both_compared(self):
         twice = BASE + "---\n" + BASE.split("---")[1]
-        verdict, _ = render_diff.report(twice, twice.replace("port: 80", "port: 81", 1))
-        self.assertEqual(verdict, "1 changed, 0 added, 0 removed, of 3 rendered objects")
+        diff = render_diff.compare(twice, twice.replace("port: 80", "port: 81", 1))
+        self.assertEqual(diff.verdict, "1 changed, 0 added, 0 removed, of 3 rendered objects")
 
     def test_an_equals_sign_as_a_value_is_read_as_text(self):
         crd = "kind: CustomResourceDefinition\nmetadata:\n  name: matchers\nspec:\n  enum:\n    - '!='\n    - =\n    - =~\n"
-        verdict, _ = render_diff.report(crd, crd)
-        self.assertEqual(verdict, "no difference in 1 rendered objects")
+        diff = render_diff.compare(crd, crd)
+        self.assertEqual(diff.verdict, "no difference in 1 rendered objects")
         self.assertEqual(render_diff.objects(crd)["CustomResourceDefinition -/matchers"]["spec"]["enum"], ["!=", "=", "=~"])
 
     def test_empty_documents_are_skipped(self):
-        verdict, _ = render_diff.report("---\n---\n" + BASE, BASE + "---\n")
-        self.assertEqual(verdict, "no difference in 2 rendered objects")
+        diff = render_diff.compare("---\n---\n" + BASE, BASE + "---\n")
+        self.assertEqual(diff.verdict, "no difference in 2 rendered objects")
 
 
 BUMPED = """\
@@ -147,6 +160,58 @@ class VersionsOnly(unittest.TestCase):
         for head in (base.replace("0.5", "1.5"), base.replace("reloader:v3.6.4", "reloader:v3.6.5"),
                      base.replace("web-1.4.2", "other-1.4.3"), base.replace("replicas: 1", "replicas: true")):
             self.assertFalse(render_diff.judge("versions", render_diff.compare(base, head))[0])
+
+    def test_only_known_image_arguments_can_change_tags(self):
+        for flag in ("--acme-http01-solver-image", "--prometheus-config-reloader", "--thanos-default-base-image"):
+            with self.subTest(flag=flag):
+                base = bumped().replace("--config-reloader=", flag + "=")
+                head = base.replace("reloader:v3.6.4", "reloader:v3.6.5")
+                self.assertTrue(render_diff.judge("versions", render_diff.compare(base, head))[0])
+                for other in (head.replace(flag, "--other"), head.replace("example/reloader", "other/reloader"),
+                              head.replace("reloader:v3.6.5", "reloader:latest"), head.replace("args:", "command:")):
+                    self.assertFalse(render_diff.judge("versions", render_diff.compare(base, other))[0])
+
+    def test_prometheus_image_version_and_chart_label(self):
+        base = """apiVersion: monitoring.coreos.com/v1
+kind: Prometheus
+metadata:
+  name: monitoring
+  labels:
+    chart: kube-prometheus-stack-94.7.0
+spec:
+  image: quay.io/prometheus/prometheus:v3.16.0-distroless
+  version: v3.16.0-distroless
+"""
+        head = base.replace("94.7.0", "94.7.1").replace("3.16.0", "3.16.1")
+        self.assertTrue(render_diff.judge("versions", render_diff.compare(base, head))[0])
+        for other in (head.replace("quay.io", "example.org"), head.replace("kube-prometheus-stack", "other"),
+                      head.replace("version: v3.16.1-distroless", "version: latest")):
+            self.assertFalse(render_diff.judge("versions", render_diff.compare(base, other))[0])
+        for field in ("Prometheus", "monitoring.coreos.com"):
+            other = base.replace(field, "Unrelated")
+            self.assertFalse(render_diff.judge("versions", render_diff.compare(other, other.replace("3.16.0", "3.16.1")))[0])
+
+    def test_only_crd_schema_help_text_is_cosmetic(self):
+        base = """apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: certificates.cert-manager.io
+spec:
+  versions:
+    - schema:
+        openAPIV3Schema:
+          properties:
+            size:
+              description: Original text
+              minimum: 2048
+              default:
+                description: User value
+"""
+        head = base.replace("Original text", "Clarified text")
+        self.assertTrue(render_diff.judge("versions", render_diff.compare(base, head))[0])
+        for other in (head.replace("2048", "1024"), head.replace("User value", "Changed value"),
+                      head.replace("description: Clarified text", "maxItems: 3")):
+            self.assertFalse(render_diff.judge("versions", render_diff.compare(base, other))[0])
 
     def test_new_argument_is_more_than_a_version(self):
         diff = render_diff.compare(bumped(), bumped(app="v3.6.5", extra="            - --new-flag\n"))
@@ -225,14 +290,15 @@ class Judge(unittest.TestCase):
     def test_line_in_no_known_form_fails(self):
         self.assertFalse(self.ok("whatever", self.SAME))
 
-    def test_update_must_name_exactly_the_changed_fields_of_each_object(self):
+    def test_optional_field_list_must_be_exact_when_supplied(self):
         declared = "Deployment web /spec/replicas"
         self.assertTrue(self.ok(declared, self.REPLICAS))
-        self.assertFalse(self.ok("Deployment web", self.REPLICAS))
+        self.assertTrue(self.ok("Deployment web", self.REPLICAS))
         self.assertFalse(self.ok(declared + " /spec/template", self.REPLICAS))
         head = BASE.replace("replicas: 1", "replicas: 2").replace("nginx:1.27", "nginx:1.28")
         diff = render_diff.compare(BASE, head)
         image = "/spec/template/spec/containers/0/image"
+        self.assertTrue(self.ok("Deployment web", diff))
         self.assertFalse(self.ok(declared, diff))
         self.assertIn(image, render_diff.judge(declared, diff)[1])
         self.assertTrue(self.ok(f"Deployment site/web {image} /spec/replicas", diff))
@@ -274,11 +340,6 @@ class Outcome(unittest.TestCase):
     def test_outside_a_pull_request_nothing_is_checked(self):
         self.assertEqual(render_diff.outcome(None, self.REPLICAS)[0], render_diff.UNCHECKED)
 
-    def test_person_must_declare_a_diff(self):
-        state, message = render_diff.outcome({**self.PERSON, "body": "More replicas."}, self.REPLICAS)
-        self.assertEqual(state, render_diff.FAILED)
-        self.assertIn("Missing Rendered diff declaration", message)
-
     def test_empty_duplicate_or_partial_declarations_fail(self):
         for body in ("Rendered diff: \nnone", "Rendered diff: none\nRendered diff: versions",
                      "Rendered diff: Deployment web, typo"):
@@ -308,9 +369,6 @@ class Outcome(unittest.TestCase):
         self.assertEqual(render_diff.outcome({**self.BOT, "body": "Rendered diff: Deployment web"}, self.REPLICAS)[0], render_diff.FAILED)
         self.assertEqual(render_diff.outcome({**self.BOT, "body": "Rendered diff: none"}, self.BUMP)[0], render_diff.FAILED)
 
-    def test_pull_request_without_author_and_branch_counts_as_a_person(self):
-        self.assertEqual(render_diff.outcome({"body": None}, self.REPLICAS)[0], render_diff.FAILED)
-
 
 class CommentSize(unittest.TestCase):
     def test_short_text_is_kept(self):
@@ -326,6 +384,15 @@ class CommentSize(unittest.TestCase):
         cut = render_diff.fit_comment("```diff\n" + "+ line\n" * 100, limit=60)
         self.assertEqual(cut.count("```"), 2)
         self.assertLess(cut.index("```", 3), cut.index("Cut off here"))
+
+    def test_long_utf8_report_keeps_commit_and_failure_before_the_diff(self):
+        diff = render_diff.compare(BASE, BASE.replace("nginx:1.27", "ë" * 300))
+        report = render_diff.markdown(diff, "**Check failed:** unexpected image", "ab" * 20)
+        cut = render_diff.fit_comment(report, limit=700)
+        self.assertIn("abababababab", cut)
+        self.assertIn("Check failed", cut)
+        self.assertIn("Cut off here", cut)
+        self.assertEqual(cut.count("```"), 2)
 
     def test_cut_after_a_code_block_adds_no_fence(self):
         cut = render_diff.fit_comment("```diff\n+ line\n```\n" + "text\n" * 100, limit=60)
@@ -378,18 +445,23 @@ class CommandLine(unittest.TestCase):
         self.assertIn("**Check failed:** declared none", self.comment)
         self.assertIn("/spec/replicas", self.comment)
 
-    def test_missing_declaration_fails_and_shows_changed_fields(self):
-        status, output = self.run_diff(BASE, BASE.replace("replicas: 1", "replicas: 2"), None)
-        self.assertEqual(status, render_diff.NOT_AS_DECLARED)
-        self.assertIn("Missing Rendered diff declaration", output)
-        self.assertIn("/spec/replicas", self.comment)
+    def test_undeclared_human_change_still_shows_values_and_the_compared_commit(self):
+        for request in ({}, {"user": {"type": "User"}, "head": {"sha": "ab" * 20}}):
+            status, output = self.run_diff(BASE, BASE.replace("nginx:1.27", "nginx:1.28"), None, request)
+            self.assertEqual(status, 0)
+            self.assertIn('- /spec/template/spec/containers/0/image: "nginx:1.27"', self.comment)
+            self.assertIn('+ /spec/template/spec/containers/0/image: "nginx:1.28"', self.comment)
+            self.assertNotIn("nginx:", output)
+            if request:
+                self.assertIn("abababababab", self.comment)
 
-    def test_neither_report_nor_annotation_contains_rendered_values(self):
-        for kind in ("Secret", "ConfigMap"):
-            base = f"kind: {kind}\nmetadata:\n  name: settings\ndata:\n  config: old-sentinel\n  other: nearby-sentinel\n"
-            status, output = self.run_diff(base, base.replace("old-sentinel", "new-sentinel"), "Rendered diff: versions")
+    def test_secret_payloads_are_hidden_even_when_objects_are_added_or_removed(self):
+        base = "kind: Secret\nmetadata: {name: settings}\ndata: {key: old-sentinel}\nstringData: {raw: nearby-sentinel}\n"
+        for before, after in ((base, base.replace("old-sentinel", "new-sentinel")), ("", base), (base, "")):
+            status, output = self.run_diff(before, after, "Rendered diff: versions")
             self.assertEqual(status, render_diff.NOT_AS_DECLARED)
-            self.assertIn("/data/config", self.comment)
+            self.assertIn("Secret -/settings", self.comment)
+            self.assertIn("[redacted]", self.comment)
             self.assertNotIn("sentinel", self.comment + output)
 
     def test_bot_pull_request_that_changes_more_than_versions_fails(self):

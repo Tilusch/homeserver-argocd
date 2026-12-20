@@ -26,12 +26,14 @@ rules/
   rendered.py        # shared YAML loader
   mise.toml          # pinned command-line tools and shared verification tasks
   mise.lock          # release archives and checksums for Linux and macOS
+  renovate_lookup.py # checks Renovate's lookup report against the installer and tools
   smoke/             # read-only Hurl checks for the public HTTP services
   selftest.sh        # proves in CI that both tools fail on a broken manifest and on a leaked token (fixtures/)
   test_*.py          # the tests of the Python programs
   requirements.txt   # pins PyYAML, yamllint, jsonpatch and jsonpointer
   action.yml         # lets the workflows of every homeserver repo run all of it
 .github/workflows/helm-template.yaml   # CI: lints and renders the chart, runs the rule check
+.github/workflows/renovate-lookup.yaml # read-only dependency lookups on relevant PRs and nightly
 .github/workflows/report.yaml          # updates the bot's report without checking out PR code
 ```
 
@@ -154,6 +156,14 @@ rm -f "$values"
 ```
 
 Use the dependency's own values because the wrapper already includes our overrides. Inspect any reported keys before deleting them. Chart conditions, cluster lookups and wrapper logic can affect the result.
+
+### Renovate lookup
+
+Keep the leading `v` on the mise release tag in `rules/action.yml`. The installer accepts either spelling, but Renovate looks up the tag exactly as written when checking the binary digest. The offline tests check the tag and SHA-256 format.
+
+The separate **Renovate lookup** workflow runs on changes to dependency files, workflows or the lookup check, and daily at 02:37 UTC. It runs a pinned Renovate image with a read-only checkout and a read-only GitHub token. Local lookup mode reads this branch's `renovate.json` without opening PRs or changing the Monday update schedule.
+
+Renovate can exit successfully after skipping a dependency. The check reads its report, fails on lookup errors or dependency warnings, and requires the installer digest and every tool in `rules/mise.toml` to resolve. Zero available updates is fine. Use **Actions → Renovate lookup → Run workflow** to retry a registry outage independently of the chart checks.
 
 ### Protecting main
 

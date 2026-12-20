@@ -16,7 +16,7 @@ runs:
   steps:
     - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
       with:
-        version: "2026.12.12"
+        version: "v2026.12.12"
         sha256: cc98a038f7c1cc65842e94f2f6640c030f992482163f50cdb86f38232b6a7a7b
         working_directory: ${{ github.action_path }}
         install_args: --locked

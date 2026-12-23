@@ -26,6 +26,6 @@ git fetch origin main
 mise -C "$checker/rules" run --locked verify
 ```
 
-- Inspect the rendered comparison. Use `EXPECTED_DIFF=none` for changes that should leave manifests untouched. Every agent PR must include `Rendered diff: none`, `Rendered diff: versions` or the expected objects, e.g. `Rendered diff: Deployment web`. Field pointers are optional.
+- Inspect the rendered comparison. Use `EXPECTED_DIFF=none` for changes that should leave manifests untouched. On `feature/*` PRs opened through a user account, the `Rendered diff` line is optional. Other agent PRs must include exactly one declaration. CI checks any supplied `none`, `versions` or object expectation, e.g. `Rendered diff: Deployment web`. Field pointers are optional.
 - Open a PR and report test results and any live checks still needed. Coding agents must never push to main, merge or deploy. The owner reviews and merges.
 - Only the `homeserver-cv` build workflow may update `image.tag` in `chart/values.yaml` directly on main, after testing and publishing that exact build.

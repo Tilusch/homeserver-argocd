@@ -15,6 +15,7 @@ import rendered
 
 NOT_AS_DECLARED = 3
 PASSED = "passed"
+REVIEW = "review"
 FAILED = "failed"
 UNCHECKED = "unchecked"
 HELD = "held to versions, because the description declares nothing and the pull request comes from a bot or a renovate/ branch"
@@ -285,13 +286,28 @@ def agent_pr(request):
     )
 
 
-def outcome(request, diff):
+def same_repo_renovate(request):
+    user = request.get("user") or {}
+    head = request.get("head") or {}
+    source = (head.get("repo") or {}).get("id")
+    target = ((request.get("base") or {}).get("repo") or {}).get("id")
+    return (user.get("type") == "Bot" and user.get("id") == 29139614
+            and user.get("login") == "renovate[bot]" and (head.get("ref") or "").startswith("renovate/")
+            and source is not None and source == target and not agent_pr(request))
+
+
+def outcome(request, diff, *, renovate_review=False):
     if request is None:
         return UNCHECKED, diff.verdict
     try:
         declared = declaration(request.get("body"))
     except ValueError as error:
         return FAILED, str(error)
+    # Only callers with a separate automerge check may allow manual review here.
+    if renovate_review and same_repo_renovate(request) and (declared is None or declared.lower() in ("versions", "version")):
+        more = beyond(diff)
+        if more:
+            return REVIEW, f"{more}. Review the rendered changes before merging manually."
     if declared is not None:
         if unattended(request) and declared.lower() not in ("none", "versions", "version"):
             return FAILED, "A bot or renovate/ branch may only declare none or versions. Review other changes in a separate PR."
@@ -308,6 +324,8 @@ def outcome(request, diff):
 
 
 def verdict_line(state, message):
+    if state == REVIEW:
+        return f"**Manual review required.** {message}"
     if state == PASSED:
         return f"**Checked:** {message}"
     if state == FAILED:
@@ -330,7 +348,12 @@ def main(argv=None):
         parser.error("Missing pull request metadata. Cannot verify the expected changes.")
     if request is None and not os.environ.get("GITHUB_EVENT_NAME") and "EXPECTED_DIFF" in os.environ:
         request = {"body": "Rendered diff: " + os.environ["EXPECTED_DIFF"]}
-    state, message = outcome(request, diff)
+    gate = (os.environ.get("RENOVATE_REVIEW") == "true" and os.environ.get("GITHUB_EVENT_NAME") == "pull_request"
+            and os.environ.get("GITHUB_OUTPUT"))
+    state, message = outcome(request, diff, renovate_review=bool(gate))
+    if gate and same_repo_renovate(request):
+        with open(gate, "a", encoding="utf-8") as output:
+            print("renovate_eligible=" + ("true" if state == PASSED else "false"), file=output)
     sha = ((request or {}).get("head") or {}).get("sha")
     text = markdown(diff, verdict_line(state, message), sha)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
@@ -342,7 +365,7 @@ def main(argv=None):
             target.write(fit_comment(text))
     if os.environ.get("GITHUB_ACTIONS") == "true":
         escaped = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-        level = "error" if state == FAILED else "notice"
+        level = {FAILED: "error", REVIEW: "warning"}.get(state, "notice")
         print(f"::{level} title=Rendered manifests::{escaped}")
     else:
         print(text if not summary else message)

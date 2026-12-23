@@ -1,10 +1,16 @@
 name: Check the rules
 description: Check chart rules, Git history, schemas and the rendered diff.
 outputs:
+  renovate_eligible:
+    description: Whether the Renovate change fits the rendered version policy.
+    value: ${{ steps.compare.outputs.renovate_eligible }}
   report:
     description: Rendered diff with Secret values redacted, encoded as a JSON string for the comment job.
     value: ${{ steps.report.outputs.body }}
 inputs:
+  renovate-review:
+    description: Allow manual review of broader Renovate diffs only with the separate automerge job.
+    default: 'false'
   prepare:
     description: Build dependencies, run chart lint and execute any project tests before checking the sources.
     required: false
@@ -44,11 +50,13 @@ runs:
       shell: bash
       run: bash "$GITHUB_ACTION_PATH/secrets.sh"
     - name: Validate the rendered manifests and show what the pull request changes
+      id: compare
       if: ${{ !cancelled() && steps.scan.outcome == 'success' }}
       shell: bash
       env:
         RENDER: ${{ inputs.render }}
         BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        RENOVATE_REVIEW: ${{ inputs.renovate-review }}
       run: |
         : "${RENDER:?Provide the commands that render this repository}"
         bash "$GITHUB_ACTION_PATH/verify.sh" "$GITHUB_REPOSITORY"

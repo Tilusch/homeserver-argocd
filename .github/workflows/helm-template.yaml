@@ -11,6 +11,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       report: ${{ steps.checks.outputs.report }}
+      renovate_eligible: ${{ steps.checks.outputs.renovate_eligible }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -20,6 +21,7 @@ jobs:
         id: checks
         uses: ./rules
         with:
+          renovate-review: 'true'
           prepare: mise -C "$RULES" run lint ./argocd
           render: |
             helm dependency build ./argocd > /dev/null
@@ -29,6 +31,18 @@ jobs:
         run: python3 -B -m unittest discover -s rules -v
       - name: Test the checks end to end
         run: bash rules/selftest.sh
+  # Keep only template required. Renovate checks all jobs before automerging.
+  renovate-automerge:
+    needs: template
+    if: github.event.pull_request.user.login == 'renovate[bot]'
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Require a version-only diff for automerge
+        if: needs.template.outputs.renovate_eligible != 'true'
+        run: |
+          echo "::error::Automerge withheld. Review the rendered diff and merge manually if intended."
+          exit 1
   report:
     needs: template
     if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.template.outputs.report != '' }}

@@ -17,7 +17,7 @@
 
 ## Verification and delivery
 
-- Use a fresh `codex/`, `claude/` or `agent/` branch from `main`. Set `checker="$PWD"` at the repo root.
+- Create a fresh branch from `main` using GitVersion naming conventions (e.g. `feature/<name>` or `hotfix/<name>`). Set `checker="$PWD"` at the repo root.
 - Review the workflow commands, tests and mise configuration before trusting them. Run these commands from the repo root.
 
 ```bash

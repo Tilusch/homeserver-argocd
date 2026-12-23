@@ -30,13 +30,9 @@
       "automerge": true
     },
     {
-      "description": "Review changes to the verification tools and their locked checksums",
-      "matchManagers": ["mise"],
-      "automerge": false
-    },
-    {
-      "description": "Review updates to the tool installer and the action that posts reports",
-      "matchDepNames": ["jdx/mise", "jdx/mise-action", "marocchino/sticky-pull-request-comment"],
+      "description": "Review the homeserver-ci checker and both reusable workflows together",
+      "matchDepNames": ["Tilusch/homeserver-ci"],
+      "dependencyDashboardApproval": true,
       "automerge": false
     }
   ]

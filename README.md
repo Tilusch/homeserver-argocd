@@ -14,32 +14,13 @@ apps/
 argocd/              # wrapper chart around the upstream argo-cd chart
   Chart.yaml         # pins argo-cd chart version (dependency)
   values.yaml        # values under `argo-cd:` (non-HA, Traefik ingress, Let's Encrypt cert)
-rules/
-  check.py           # source policies for our charts and Applications
-  integrations.py    # checks connections between rendered services and across repos
-  .yamllint.yaml     # rules for nonempty inline mappings and duplicate keys
-  secrets.sh         # scans the Git history with Gitleaks
-  gitleaks.tmpl      # redacted findings and GitHub annotations
-  verify.sh          # renders the manifests, validates them (kubeconform), compares them with the base
-  schema_check.py    # turns the rendered CRDs into schemas and reports what kubeconform found
-  render_diff.py     # compares the rendered manifests of a pull request with its base and with what its description declares
-  rendered.py        # shared YAML loader
-  mise.toml          # pinned command-line tools and shared verification tasks
-  mise.lock          # release archives and checksums for Linux and macOS
-  renovate_lookup.py # checks Renovate's lookup report against the installer and tools
-  smoke/             # read-only Hurl checks for the public HTTP services
-  selftest.sh        # proves in CI that both tools fail on a broken manifest and on a leaked token (fixtures/)
-  test_*.py          # the tests of the Python programs
-  requirements.txt   # pins PyYAML, yamllint, jsonpatch and jsonpointer
-  action.yml         # lets the workflows of every homeserver repo run all of it
-.github/workflows/helm-template.yaml   # CI: lints and renders the chart, runs the rule check
-.github/workflows/renovate-lookup.yaml # reusable, read-only lookup on relevant PRs and nightly
-.github/workflows/report.yaml          # updates the bot's report without checking out PR code
+.github/workflows/helm-template.yaml   # checks this chart and apps/ with the shared action
+.github/workflows/renovate-lookup.yaml # calls the shared dependency lookup on PRs and nightly
 ```
 
 Each component is a **wrapper Helm chart**. A `Chart.yaml` lists the upstream chart as a dependency, upstream values sit under its key in `values.yaml`, and extra manifests go in `templates/`. Each Application is a single Git source.
 
-To add an app, put a new `Application` manifest in `apps/`, verify its chart exists on the target revision and add the source to `rules/integrations.py`. Open a pull request. The root app picks it up after merge.
+To add an app, put a new `Application` manifest in `apps/`, verify its chart exists on the target revision and update [the integration checks](https://github.com/Tilusch/homeserver-ci/blob/main/rules/integrations.py) in `homeserver-ci`. Review the new checker revision and pin it in the same pull request as the Application change. The root app picks it up after merge.
 
 ## Applications
 
@@ -78,13 +59,13 @@ Nothing is set for high availability. The chart's defaults already run one repli
 
 ## Rules
 
-Read [AGENTS.md](AGENTS.md) before editing. State the expected change and how to check it. Add a regression test for each new rule. The [local verification task](#local-verification) runs the checker tests here as well as the chart checks.
+Read [AGENTS.md](AGENTS.md) before editing. State the expected change and how to check it. The [shared checks](https://github.com/Tilusch/homeserver-ci#rules) run here against the actual Argo CD chart and Applications. Add regression tests for new rules in `homeserver-ci`, where the checker tests and end-to-end fixtures run.
 
 Helm checks dependencies, subcharts and `values.schema.json` during lint and rendering. Wrapper schemas check the dependency names and our own settings. Upstream charts keep responsibility for their internal options. yamllint checks duplicate keys and block mappings in plain YAML. Comments are fine. Helm handles templates.
 
 The source check rejects floating dependencies, inline Argo CD settings, committed Secret manifests and CPU limits. Keep resource limits in values files. Each exception needs a README reason for its exact path. Other missing explanations are reminders, and a group can describe a whole subtree. Upstream charts may generate Secrets and limits.
 
-Each repo checks its chart path and rendered configuration against the same pinned expectations in [integrations.py](rules/integrations.py).
+Each repo checks its chart path and rendered configuration against [the integration checks](https://github.com/Tilusch/homeserver-ci/blob/main/rules/integrations.py) at its pinned revision.
 
 - Argo CD checks the app sources, revisions and chart paths, including the game directory mapping. Verify the actual remote branch when changing a source. PR checks use local files and never need a cluster login.
 - Dex and its consumers check client IDs, callbacks and sign-in URLs. Grafana's default datasource must reach the HTTP port of a rendered Prometheus Service.
@@ -99,7 +80,7 @@ Kubeconform validates each object against the Kubernetes schemas, the CRDs in th
 
 Every pull request gets a comparison with the base commit recorded in its event. The job summary and PR comment show removed values with `-` and added values with `+`. Secret contents stay hidden. Check the commit listed in the comment. A failed render or comparison fails the job.
 
-For a human PR the declaration is optional. Agents must add one line to the description. CI requires it on `codex/`, `claude/` and `agent/` branches and PRs with the Claude Code generator footer, including PRs opened through a personal account. Editing the description reruns CI.
+For a human PR the declaration is optional. Agents must add one line to the description, including on GitVersion branches such as `feature/<name>` and `hotfix/<name>`. A GitVersion branch name alone does not identify an agent. CI requires it on `codex/`, `claude/` and `agent/` branches and PRs with the Claude Code generator footer, including PRs opened through a personal account. Editing the description reruns CI.
 
 - `Rendered diff: none` requires identical objects, ignoring comments and mapping order.
 - `Rendered diff: versions` allows only the version updates and CRD help text described below.
@@ -122,19 +103,7 @@ Only the separate report job in this workflow gets `pull-requests: write`. Stick
 
 ### Local verification
 
-Use Bash, Git and [mise](https://mise.jdx.dev/) with lockfile v5 support (tested with 2026.12.12). Review the pinned checker, the workflow's `prepare` and `render` commands and any tests before running them. They execute with your local permissions. Use a disposable environment for unfamiliar branches.
-
-Run from the repository root. Here, set `checker="$PWD"`. In a consumer, use a checkout of the exact commit pinned under `jobs.template` in `.github/workflows/helm-template.yaml`. To fetch that copy with Mike Farah's yq v4, run the following in the consumer.
-
-```bash
-workflow=.github/workflows/helm-template.yaml
-action=$(yq -er '.jobs.template.steps[] | select(.id == "checks") | .uses' "$workflow")
-pin=${action##*@}
-checker=$(mktemp -d)
-git init -q "$checker"
-git -C "$checker" fetch --depth=1 https://github.com/Tilusch/homeserver-argocd.git "$pin"
-git -C "$checker" checkout -q --detach "$pin"
-```
+From the repository root, follow the [shared verification instructions](https://github.com/Tilusch/homeserver-ci#local-verification) to fetch the exact `homeserver-ci` commit pinned in `.github/workflows/helm-template.yaml`. Set `checker` to the absolute path of that checkout. Inspect the workflow's `prepare` and `render` commands and tests before running them with your local permissions. Use a disposable environment for unfamiliar branches.
 
 After reviewing the checker, trust its configuration once. Refresh the base before each run. The command shows the diff. To assert an expectation locally, prefix it with `EXPECTED_DIFF=none` or `EXPECTED_DIFF=versions`. Use `EXPECTED_DIFF="Deployment web"` to require a change to just that object.
 
@@ -162,22 +131,20 @@ Use the dependency's own values because the wrapper already includes our overrid
 
 ### Renovate lookup
 
-Keep the leading `v` on the mise release tag in `rules/action.yml`. The installer accepts either spelling, but Renovate looks up the tag exactly as written when checking the binary digest. The offline tests check the tag and SHA-256 format.
+The [local workflow](.github/workflows/renovate-lookup.yaml) calls the [shared lookup](https://github.com/Tilusch/homeserver-ci#renovate-lookup) when a PR changes `argocd/Chart.*`, `renovate.json` or a workflow, and daily at 02:37 UTC. It uses read-only access, opens no PRs and leaves the Monday update window unchanged. The shared CI repository checks the installer digest and tool versions.
 
-The [Renovate lookup workflow](.github/workflows/renovate-lookup.yaml) runs here on dependency and workflow changes and daily at 02:37 UTC. Each consumer calls the same workflow at a reviewed commit with `contents: read` and its own PR paths and schedule. No secrets need to be passed. The report checker comes from that commit, in a separate checkout. Only the caller's files and `renovate.json` are visible to the pinned Renovate container. Local lookup mode opens no PRs and leaves the Monday update window unchanged.
-
-Renovate can exit successfully after skipping a dependency. All callers check the report for lookup errors, dependency warnings, missing GitHub authentication and empty results. Zero available updates is fine. Only this repository also requires the mise installer digest and every tool in `rules/mise.toml` to resolve. Use **Actions → Renovate lookup → Run workflow** in the affected repository to retry a registry outage independently of the chart checks.
+The lookup fails on dependency warnings, lookup errors, missing GitHub authentication or an empty result. Zero available updates is fine. Use **Actions → Renovate lookup → Run workflow** to retry it independently of the chart checks.
 
 ### Protecting main
 
-The [GitHub ruleset](.github/rulesets/main.json) requires a PR and a passing `template` check from GitHub Actions. It has no bypasses and requires no second reviewer. Committing the file alone has no effect.
+The [GitHub ruleset](https://github.com/Tilusch/homeserver-ci/blob/main/.github/rulesets/main.json) requires a PR and a passing `template` check from GitHub Actions. It has no bypasses and requires no second reviewer. Committing the file alone has no effect.
 
-An owner can import the JSON under **Settings → Rules → Rulesets** or run the following once from this repository with an administrator's GitHub CLI login. Omit any repos where this rule already exists.
+An owner can import the JSON under **Settings → Rules → Rulesets** or run the following once with an administrator's GitHub CLI login after [fetching the checker](#local-verification). Omit any repos where this rule already exists.
 
 ```bash
-for repo in argocd cert-manager dex games monitoring; do
+for repo in argocd cert-manager ci dex games monitoring; do
   gh api --method POST "repos/Tilusch/homeserver-$repo/rulesets" \
-    --input .github/rulesets/main.json --jq '[.name, .enforcement] | @tsv' || break
+    --input "$checker/.github/rulesets/main.json" --jq '[.name, .enforcement] | @tsv' || break
 done
 ```
 
@@ -187,19 +154,9 @@ For stronger separation, give coding agents access to a fork and read access to 
 
 ### Shared action
 
-The other homeserver repos run the same checks. `rules/action.yml` makes them one step in their workflows, pinned to one commit of this repo. `render` holds the commands that print that repo's manifests:
+[homeserver-ci](https://github.com/Tilusch/homeserver-ci) provides the checker action, report workflow and Renovate lookup. This repository owns the chart and the commands in [.github/workflows/helm-template.yaml](.github/workflows/helm-template.yaml). The checker renders the Argo CD release with its CRDs and every Application manifest in `apps/`.
 
-```yaml
-- id: checks
-  uses: Tilusch/homeserver-argocd/rules@<commit>
-  with:
-    prepare: mise -C "$RULES" run lint .
-    render: |
-      helm dependency build . > /dev/null
-      helm template dex . -n dex --include-crds
-```
-
-These repos use it, each in `.github/workflows/helm-template.yaml`:
+The other consumers keep their render commands in `.github/workflows/helm-template.yaml`.
 
 | Repo | What `render` prints |
 | --- | --- |
@@ -209,21 +166,13 @@ These repos use it, each in `.github/workflows/helm-template.yaml`:
 | [homeserver-games](https://github.com/Tilusch/homeserver-games) | every chart under `games/` |
 | [homeserver-cv](https://github.com/Tilusch/homeserver-cv) | the chart in `chart/` |
 
-The checker and the reusable report workflow use the same commit. With the repos cloned next to each other, list both pins per consumer with:
+Follow the [shared maintenance steps](https://github.com/Tilusch/homeserver-ci#maintaining-the-shared-checks) for changes to the checks or their tools. Keep application-specific guidance in each repository's `AGENTS.md`.
+
+Review the proposed commit on `homeserver-ci`'s `main` branch before approving a pin update in the Dependency Dashboard. The checker and report workflow in `helm-template.yaml` and the lookup in `renovate-lookup.yaml` must all use the same full commit SHA with a trailing `# main` comment. Renovate cannot automatically merge these updates or upgrades to Argo CD itself. Verify a pin-only update with `Rendered diff: none`.
 
 ```bash
-grep 'uses: Tilusch/homeserver-argocd/' ../homeserver-*/.github/workflows/helm-template.yaml
+grep 'uses: Tilusch/homeserver-ci/' .github/workflows/*.yaml
 ```
-
-Keep an `AGENTS.md` with local verification and delivery guidance in each repo. Its contents can vary by application.
-
-Renovate's mise manager tracks the tools in `rules/mise.toml`. Review the versions, sources and SHA-256 checksums in `rules/mise.lock` together. To refresh all four platforms, run `mise -C rules lock -p linux-arm64,linux-x64,macos-arm64,macos-x64`. When upgrading mise itself, verify the extracted Linux x64 binary and update both `version` and `sha256` in `rules/action.yml`. In each consumer, `# main` tells Renovate which branch to track for both commit pins.
-
-1. Merge the change in this repo.
-2. Check the proposed commit in the consumer's Renovate dashboard before approving an update. The current tip of `main` can be older than a pin from an open pull request.
-3. Review both `uses:` lines together and update local instructions if the workflow changes. Verify that no manifests changed. For a manual update you can assert `Rendered diff: none`.
-
-A repo that stays on an older commit keeps passing with the older checker. A new repo that uses the action gets a row in the table above.
 
 ## Bootstrap (one time)
 
@@ -295,11 +244,11 @@ To give more people access, add lines to `configs.rbac.policy.csv`, for example 
 
 ## Check
 
-Check the affected service before and after a rollout. Match the `REVISION` in the first command to the intended commit. A healthy old release can still pass every HTTP check.
+Check the affected service before and after a rollout. Set `checker` to the reviewed checkout from [local verification](#local-verification). Match the `REVISION` in the first command to the intended commit. A healthy old release can still pass every HTTP check.
 
 ```bash
 kubectl -n argocd get applications -o custom-columns=NAME:.metadata.name,REVISION:.status.sync.revision,SYNC:.status.sync.status,HEALTH:.status.health.status
-mise -C rules run --locked smoke
+mise -C "$checker/rules" run --locked smoke
 ```
 
 Hurl sends five unauthenticated HTTPS requests. Run it manually from a reviewed checkout. Add `-- --report-junit "$PWD/smoke.xml"` to record pass/fail and timings per service. Keep that evidence with the revision, the user action you checked and any regression. PR jobs never probe the live services.

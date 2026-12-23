@@ -3,7 +3,7 @@
 ## Before editing
 
 - State what should work, how to check it and which rendered resources may change. Include a failure case for a bug fix.
-- Keep the Application sources and `rules/integrations.py` in sync. Check each referenced repo and chart path before changing an Application. Review automatic pruning and game PVC retention.
+- Keep the Application sources in sync with [the integration checks](https://github.com/Tilusch/homeserver-ci/blob/main/rules/integrations.py) in `homeserver-ci`. Check each referenced repo and chart path before changing an Application. Review automatic pruning and game PVC retention.
 - Prefer native features and maintained tools. Use configuration where possible. Add custom code only for a real gap, explain it in the PR and test the behavior.
 
 ## Chart and access rules
@@ -17,7 +17,7 @@
 
 ## Verification and delivery
 
-- Create a fresh branch from `main` using GitVersion naming conventions (e.g. `feature/<name>` or `hotfix/<name>`). Set `checker="$PWD"` at the repo root.
+- Create a fresh branch from `main` using GitVersion naming conventions (e.g. `feature/<name>` or `hotfix/<name>`). Follow the [local verification steps](https://github.com/Tilusch/homeserver-ci#local-verification) to fetch and review the `homeserver-ci` commit pinned in `.github/workflows/helm-template.yaml` and set `checker` to its checkout.
 - Review the workflow commands, tests and mise configuration before trusting them. Run these commands from the repo root.
 
 ```bash

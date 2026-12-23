@@ -1,6 +1,0 @@
-{{- range . }}
-{{- $message := printf "possible secret (%s), committed in %.7s. Rotate it now if real. For a false positive, add this line to .gitleaksignore: %s" .RuleID .Commit .Fingerprint }}
-{{ .File }}:{{ .StartLine }}: [secret] {{ $message }}
-{{ end -}}
-{{ if . }}{{ len . }} possible secret(s) in the Git history.
-{{ end -}}

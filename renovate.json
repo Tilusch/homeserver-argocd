@@ -4,6 +4,7 @@
   "timezone": "Europe/Zurich",
   "schedule": ["before 7am on monday"],
   "labels": ["dependencies"],
+  "platformAutomerge": false,
   "prBodyNotes": ["Rendered diff: versions"],
   "packageRules": [
     {

@@ -114,7 +114,9 @@ Bots and `renovate/` branches default to `versions` and can only declare `versio
 - A numeric `major.minor.patch` change to `GAME_VERSION` in the `vintage-story` Deployment's `server` container on the stable branch. Game updates still require a manual merge.
 - Changes to existing help text in the OpenAPI schema of a v1 CRD. Validation, defaults and examples still require human review.
 
-Changes to other arguments, resource requests, image repositories or configuration require a separate human-reviewed PR.
+For same-repository PRs opened by `renovate[bot]` on `renovate/` branches, a broader diff requires manual review. Check the diff for the current commit before merging. Only the version policy can be sent for review. Explicit `none`, invalid declarations, other bots and agent checks stay strict.
+
+Keep `template` required and `renovate-automerge` optional. The latter fails on broader changes or missing eligibility. Set `platformAutomerge: false` so Renovate checks all jobs before merging. The package rules still decide which upgrades qualify. Only enable `renovate-review` when both the optional job and this Renovate setting are in place. Other callers keep the strict behavior.
 
 Only the separate report job in this workflow gets `pull-requests: write`. Sticky Pull Request Comment maintains one report without a checkout. For read-only tokens or long reports, read the comparison in the template job summary.
 

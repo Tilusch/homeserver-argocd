@@ -68,7 +68,7 @@ echo "token: $token" > "$repository/config.yaml"
 git -C "$repository" -c user.name=selftest -c user.email=selftest@example.com commit --quiet -am "leak"
 echo "name: clean" > "$repository/config.yaml"
 git -C "$repository" -c user.name=selftest -c user.email=selftest@example.com commit --quiet -am "remove it again"
-expect "a token that was committed once fails the secret scan, even after its removal" 1 "possible secret" scan
+expect "a token that was committed once fails the secret scan, even after its removal" 1 "config.yaml:1: \[secret\] possible secret" scan
 
 annotation() {
   local report

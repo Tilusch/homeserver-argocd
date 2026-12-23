@@ -3,9 +3,9 @@ actionlint = "1.7.12"
 gitleaks = "8.26.0"
 helm = "4.3.3"
 hurl = "8.1.0"
-kubeconform = "0.7.0"
+kubeconform = "0.8.0"
 uv = "0.14.0"
-yq = "4.45.1"
+yq = "4.55.1"
 
 [tasks.verify]
 description = "Check the current repository against its base using the same chart commands as CI"

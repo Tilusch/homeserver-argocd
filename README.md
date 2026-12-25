@@ -78,42 +78,11 @@ Kubeconform validates each object against the Kubernetes schemas, the CRDs in th
 
 ### Expected changes
 
-Every pull request gets a comparison with the base commit recorded in its event. The job summary and PR comment show removed values with `-` and added values with `+`. Secret contents stay hidden. Check the commit listed in the comment. A failed render or comparison fails the job.
-
-Human PRs and `feature/*` PRs opened through a user account may omit the `Rendered diff` line, even with the Claude Code footer on a feature branch. Other agent PRs must include it. CI recognizes `codex/`, `claude/` and `agent/` prefixes and the Claude Code footer. CI checks every supplied declaration and reruns when the description changes.
-
-- `Rendered diff: none` requires identical objects, ignoring comments and mapping order.
-- `Rendered diff: versions` allows only the version updates and CRD help text described below.
-- `Rendered diff: Deployment web, ConfigMap settings` checks exactly which objects changed, appeared or disappeared. Include the namespace when names are ambiguous.
-- `Rendered diff: Deployment site/web /spec/replicas, ConfigMap settings` also checks that only the replica count changed on the Deployment. If you supply [JSON pointers](https://www.rfc-editor.org/rfc/rfc6901), list every changed path for that object, separated by spaces. Copy the paths from the report. A slash inside a key becomes `~1`, a tilde becomes `~0`, and spaces and commas become `%20` and `%2C`.
-
-Bots and `renovate/` branches default to `versions` and can only declare `versions` or `none`. Renovate decides which upgrades may merge automatically. The comparison allows changes to the following fields on existing objects.
-
-- Numeric version tags, commit tags or digests of the same container image, the `chart`, `helm.sh/chart` and `app.kubernetes.io/version` labels, and hexadecimal `checksum/` annotations.
-- Image references in the Deployment flags `--acme-http01-solver-image`, `--prometheus-config-reloader` and `--thanos-default-base-image`, with the flag and image repository unchanged.
-- The image tag or digest and version of a `monitoring.coreos.com/v1` Prometheus resource.
-- A numeric `major.minor.patch` change to `GAME_VERSION` in the `vintage-story` Deployment's `server` container on the stable branch. Game updates still require a manual merge.
-- Changes to existing help text in the OpenAPI schema of a v1 CRD. Validation, defaults and examples still require human review.
-
-For same-repository PRs opened by `renovate[bot]` on `renovate/` branches, a broader diff requires manual review. Check the diff for the current commit before merging. Only the version policy can be sent for review. Explicit `none` and invalid declarations still fail on a mismatch. The review exception applies only to Renovate.
-
-Keep `template` required and `renovate-automerge` optional. The latter fails on broader changes or missing eligibility. Set `platformAutomerge: false` so Renovate checks all jobs before merging. The package rules still decide which upgrades qualify. Only enable `renovate-review` when both the optional job and this Renovate setting are in place. Other callers keep the strict behavior.
-
-Only the separate report job in this workflow gets `pull-requests: write`. Sticky Pull Request Comment maintains one report without a checkout. For read-only tokens or long reports, read the comparison in the template job summary.
+[homeserver-ci](https://github.com/Tilusch/homeserver-ci#expected-changes) describes the `Rendered diff` declaration, the version policy and the [manual review of Renovate PRs](https://github.com/Tilusch/homeserver-ci#renovate-and-manual-review). Secret contents stay hidden in every report.
 
 ### Local verification
 
-From the repository root, follow the [shared verification instructions](https://github.com/Tilusch/homeserver-ci#local-verification) to fetch the exact `homeserver-ci` commit pinned in `.github/workflows/helm-template.yaml`. Set `checker` to the absolute path of that checkout. Inspect the workflow's `prepare` and `render` commands and tests before running them with your local permissions. Use a disposable environment for unfamiliar branches.
-
-After reviewing the checker, trust its configuration once. Refresh the base before each run. The command shows the diff. To assert an expectation locally, prefix it with `EXPECTED_DIFF=none` or `EXPECTED_DIFF=versions`. Use `EXPECTED_DIFF="Deployment web"` to require a change to just that object.
-
-```bash
-mise trust "$checker/rules/mise.toml"
-git fetch origin main
-mise -C "$checker/rules" run --locked verify
-```
-
-The task uses actionlint, Gitleaks, Helm, the source checks, kubeconform and the rendered comparison. It reads the same chart commands as CI and uses uv for Python dependencies. Helm reads the repository URLs in each wrapper's `Chart.yaml`. The Argo CD render includes the seven files in `apps/`. Set `BASE_SHA` to a full commit ID to override `origin/main`. Run the separate [service checks](#check) after sync.
+Follow the [shared steps](https://github.com/Tilusch/homeserver-ci#local-verification) to review the pinned checker and set `checker` to its checkout. The render covers the Argo CD release and the seven files in `apps/`. Run the separate [service checks](#check) after sync.
 
 ### Checking ineffective overrides
 
@@ -131,9 +100,7 @@ Use the dependency's own values because the wrapper already includes our overrid
 
 ### Renovate lookup
 
-The [local workflow](.github/workflows/renovate-lookup.yaml) calls the [shared lookup](https://github.com/Tilusch/homeserver-ci#renovate-lookup) when a PR changes `argocd/Chart.*`, `renovate.json` or a workflow, and daily at 02:37 UTC. It uses read-only access, opens no PRs and leaves the Monday update window unchanged. The shared CI repository checks the installer digest and tool versions.
-
-The lookup fails on dependency warnings, lookup errors, missing GitHub authentication or an empty result. Zero available updates is fine. Use **Actions → Renovate lookup → Run workflow** to retry it independently of the chart checks.
+The [shared lookup](https://github.com/Tilusch/homeserver-ci#renovate-lookup) runs when a PR changes `argocd/Chart.*`, `renovate.json` or a workflow, and daily at 02:37 UTC. It opens no PRs and leaves the Monday update window unchanged.
 
 ### Protecting main
 
@@ -251,7 +218,7 @@ kubectl -n argocd get applications -o custom-columns=NAME:.metadata.name,REVISIO
 mise -C "$checker/rules" run --locked smoke
 ```
 
-Hurl sends five unauthenticated HTTPS requests. Run it manually from a reviewed checkout. Add `-- --report-junit "$PWD/smoke.xml"` to record pass/fail and timings per service. Keep that evidence with the revision, the user action you checked and any regression. PR jobs never probe the live services.
+Hurl sends five unauthenticated HTTPS requests. The [smoke workflow](https://github.com/Tilusch/homeserver-ci/actions/workflows/smoke.yaml) also sends them every six hours. After a rollout, start it there or run the command from a reviewed checkout. Add `-- --report-junit "$PWD/smoke.xml"` to record pass/fail and timings per service. Keep that evidence with the revision, the user action you checked and any regression. PR jobs never probe the live services.
 
 | What a user does | Automated signal | What to confirm after sync |
 |---|---|---|

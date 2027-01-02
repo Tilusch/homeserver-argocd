@@ -1,5 +1,8 @@
 # homeserver-argocd
 
+> [!IMPORTANT]
+> **Retired.** Submit changes to [Tilusch/homeserver/argocd](https://github.com/Tilusch/homeserver/tree/main/argocd) and [the Application manifests](https://github.com/Tilusch/homeserver/tree/main/apps). Access to the platform repository is required. Keep this copy and the instructions below for rollback. Renovate is disabled here.
+
 GitOps root for the k3s homeserver. Argo CD manages itself, and every other app, using the app-of-apps pattern.
 
 ```
@@ -15,12 +18,11 @@ argocd/              # wrapper chart around the upstream argo-cd chart
   Chart.yaml         # pins argo-cd chart version (dependency)
   values.yaml        # values under `argo-cd:` (non-HA, Traefik ingress, Let's Encrypt cert)
 .github/workflows/helm-template.yaml   # checks this chart and apps/ with the shared action
-.github/workflows/renovate-lookup.yaml # calls the shared dependency lookup on PRs and nightly
 ```
 
 Each component is a **wrapper Helm chart**. A `Chart.yaml` lists the upstream chart as a dependency, upstream values sit under its key in `values.yaml`, and extra manifests go in `templates/`. Each Application is a single Git source.
 
-To add an app, put a new `Application` manifest in `apps/`, verify its chart exists on the target revision and update [the integration checks](https://github.com/Tilusch/homeserver-ci/blob/main/rules/integrations.py) in `homeserver-ci`. Review the new checker revision and pin it in the same pull request as the Application change. The root app picks it up after merge.
+Add applications in [the active apps directory](https://github.com/Tilusch/homeserver/tree/main/apps).
 
 ## Applications
 
@@ -98,10 +100,6 @@ rm -f "$values"
 
 Use the dependency's own values because the wrapper already includes our overrides. Inspect any reported keys before deleting them. Chart conditions, cluster lookups and wrapper logic can affect the result.
 
-### Renovate lookup
-
-The [shared lookup](https://github.com/Tilusch/homeserver-ci#renovate-lookup) runs when a PR changes `argocd/Chart.*`, `renovate.json` or a workflow, and daily at 02:37 UTC. It opens no PRs and leaves the Monday update window unchanged.
-
 ### Protecting main
 
 The [GitHub ruleset](https://github.com/Tilusch/homeserver-ci/blob/main/.github/rulesets/main.json) requires a PR and a passing `template` check from GitHub Actions. It has no bypasses and requires no second reviewer. Committing the file alone has no effect.
@@ -121,7 +119,7 @@ For stronger separation, give coding agents access to a fork and read access to 
 
 ### Shared action
 
-[homeserver-ci](https://github.com/Tilusch/homeserver-ci) provides the checker action, report workflow and Renovate lookup. This repository owns the chart and the commands in [.github/workflows/helm-template.yaml](.github/workflows/helm-template.yaml). The checker renders the Argo CD release with its CRDs and every Application manifest in `apps/`.
+[homeserver-ci](https://github.com/Tilusch/homeserver-ci) provides the checker action and report workflow. This repository owns the chart and the commands in [.github/workflows/helm-template.yaml](.github/workflows/helm-template.yaml). The checker renders the Argo CD release with its CRDs and every Application manifest in `apps/`.
 
 The other consumers keep their render commands in `.github/workflows/helm-template.yaml`.
 
@@ -135,7 +133,7 @@ The other consumers keep their render commands in `.github/workflows/helm-templa
 
 Follow the [shared maintenance steps](https://github.com/Tilusch/homeserver-ci#maintaining-the-shared-checks) for changes to the checks or their tools. Keep application-specific guidance in each repository's `AGENTS.md`.
 
-Review the proposed commit on `homeserver-ci`'s `main` branch before approving a pin update in the Dependency Dashboard. The checker and report workflow in `helm-template.yaml` and the lookup in `renovate-lookup.yaml` must all use the same full commit SHA with a trailing `# main` comment. Renovate cannot automatically merge these updates or upgrades to Argo CD itself. Verify a pin-only update with `Rendered diff: none`.
+The checker and report workflow in `helm-template.yaml` stay pinned to the same revision for rollback checks.
 
 ```bash
 grep 'uses: Tilusch/homeserver-ci/' .github/workflows/*.yaml
@@ -242,7 +240,7 @@ All Applications should be `Synced` / `Healthy`, both issuers `READY=True`, and 
 
 ## Upgrading
 
-Bump the dependency `version` in the component's `Chart.yaml`, run `helm dependency update`, then commit `Chart.yaml` and `Chart.lock`. To preview the change, run `helm template`:
+Upgrade the chart in [Tilusch/homeserver/argocd](https://github.com/Tilusch/homeserver/tree/main/argocd). To preview the rollback copy locally, run this command.
 
 ```bash
 helm template argocd ./argocd -n argocd
